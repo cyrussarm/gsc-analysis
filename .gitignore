@@ -1,0 +1,11 @@
+# OAuth credentials and tokens
+client_secret*.json
+token.json
+token*.json
+
+# Generated reports and local environments
+output/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
