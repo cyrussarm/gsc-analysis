@@ -49,7 +49,5 @@ def classify_intent_details(input_query):
             "intent_rule_strength": "چند نشانه" if ambiguous else "قاعده روشن",
             "intent_manual_review": ambiguous}
 
-
-
 def classify_intent(query):
     return classify_intent_details(query)["intent"]
