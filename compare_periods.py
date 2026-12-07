@@ -110,13 +110,27 @@ def compare_periods(
     m["observed_both_periods"] = m["_merge"] == "both"
     m = m.drop(columns="_merge")
 
+
+# اطمینان از عددی بودن ستون‌ها، حتی در دیتافریم خالی
+    for col in ("clicks_cur", "clicks_prev",
+                "impressions_cur", "impressions_prev",
+                "ctr_cur", "ctr_prev",
+                "position_cur", "position_prev"):
+        m[col] = pd.to_numeric(m[col], errors="coerce")
+
+
     for col in ("clicks", "impressions"):
         m[f"{col}_cur"] = m[f"{col}_cur"].fillna(0)
         m[f"{col}_prev"] = m[f"{col}_prev"].fillna(0)
         m[f"{col}_change"] = m[f"{col}_cur"] - m[f"{col}_prev"]
 
+    # ---------- محاسبه تغییرها با محافظت از inf/NaN ----------
     m["ctr_change"] = np.where(m["observed_both_periods"], m["ctr_cur"] - m["ctr_prev"], np.nan)
     m["position_change"] = np.where(m["observed_both_periods"], m["position_cur"] - m["position_prev"], np.nan)
+
+# اگر نتیجه inf یا NaN شد، آن را NaN نگه دار (نه inf)
+    m["ctr_change"] = np.where(np.isfinite(m["ctr_change"]), m["ctr_change"], np.nan)
+    m["position_change"] = np.where(np.isfinite(m["position_change"]), m["position_change"], np.nan)
 
     # درصد تغییر کلیک: فقط وقتی مقدار قبلی > 0 تعریف می‌شود
     m["clicks_change_pct"] = np.where(
@@ -131,34 +145,47 @@ def compare_periods(
         np.nan,
     )
 
-    # ---------- کفایت داده برای هر شاخص ----------
-    # علاوه بر آستانه کمّی، معتبر بودن مقدار (نه NaN/Inf) را هم بررسی می‌کنیم.
-    # aggregate در حالت عادی اعداد معتبر می‌دهد، اما در تست مستقیم روی داده خام
-    # ممکن است NaN/Inf تولید شود (مثلاً impressions=0).
-    finite_ctr = np.isfinite(m["ctr_cur"]) & np.isfinite(m["ctr_prev"])
-    finite_pos = np.isfinite(m["position_cur"]) & np.isfinite(m["position_prev"])
-    finite_clicks = np.isfinite(m["clicks_cur"]) & np.isfinite(m["clicks_prev"])
-    finite_impr = np.isfinite(m["impressions_cur"]) & np.isfinite(m["impressions_prev"])
+    # ---------- کفایت داده با اعتبارسنجی مقدار ----------
+# CTR معتبر: finite و در بازه [0, 1]
+    valid_ctr = (
+        np.isfinite(m["ctr_cur"]) & np.isfinite(m["ctr_prev"])
+        & (m["ctr_cur"] >= 0) & (m["ctr_cur"] <= 1)
+        & (m["ctr_prev"] >= 0) & (m["ctr_prev"] <= 1)
+    )
+# Position معتبر: finite و > 0 (میانگین رتبه صفر بی‌معناست)
+    valid_pos = (
+        np.isfinite(m["position_cur"]) & np.isfinite(m["position_prev"])
+        & (m["position_cur"] > 0) & (m["position_prev"] > 0)
+    )
+# کلیک و نمایش معتبر: finite و >= 0
+    valid_clicks = (
+        np.isfinite(m["clicks_cur"]) & np.isfinite(m["clicks_prev"])
+        & (m["clicks_cur"] >= 0) & (m["clicks_prev"] >= 0)
+    )
+    valid_impr = (
+        np.isfinite(m["impressions_cur"]) & np.isfinite(m["impressions_prev"])
+        & (m["impressions_cur"] >= 0) & (m["impressions_prev"] >= 0)
+    )
 
     m["data_sufficient_clicks"] = (
         m["observed_both_periods"]
-        & finite_clicks
+        & valid_clicks
         & ((m["clicks_prev"] + m["clicks_cur"]) >= min_clicks_total)
     )
     m["data_sufficient_impressions"] = (
         m["observed_both_periods"]
-        & finite_impr
+        & valid_impr
         & ((m["impressions_prev"] + m["impressions_cur"]) >= min_impr_total)
     )
     m["data_sufficient_ctr"] = (
         m["observed_both_periods"]
-        & finite_ctr
+        & valid_ctr
         & (m["impressions_prev"] >= min_impr_for_ctr)
         & (m["impressions_cur"] >= min_impr_for_ctr)
     )
     m["data_sufficient_position"] = (
         m["observed_both_periods"]
-        & finite_pos
+        & valid_pos
         & (m["impressions_prev"] >= min_impr_for_pos)
         & (m["impressions_cur"] >= min_impr_for_pos)
     )

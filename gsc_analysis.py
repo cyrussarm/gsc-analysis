@@ -118,9 +118,3 @@ generate_html_report(
     github_url="https://github.com/your-username/gsc-analyzer"
 )
 
-
-    
-    
-
-
-

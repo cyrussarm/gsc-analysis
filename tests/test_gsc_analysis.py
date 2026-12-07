@@ -112,13 +112,42 @@ class GSCAnalysisTests(unittest.TestCase):
             "position": [5, 5, 5, 5],
         })
         result = low_ctr(raw, min_impr=200, max_ctr=0.02)
-        
+
         # فقط "a" و "b" (ctr=0.001) باید باشند، "d" چون impressions=100 < 200 حذف می‌شود
         self.assertEqual(len(result), 2)
         self.assertIn("a", result["query"].values)
         self.assertIn("b", result["query"].values)
         self.assertNotIn("c", result["query"].values)  # ctr=0.05 > 0.02
         self.assertNotIn("d", result["query"].values)  # impressions=100 < 200
+
+    def test_clean_edge_cases(self):
+        raw = pd.DataFrame({
+            "query": [
+                "valid",
+                "",
+                "   ",
+                "inf_clicks",
+                "neg_inf_position",
+                "zero_position",
+            ],
+            "clicks": [1, 1, 1, float("inf"), 1, 1],
+            "impressions": [10, 10, 10, 10, 10, 10],
+            "position": [2, 2, 2, 2, float("-inf"), 0],
+            "ctr": [0.1] * 6,
+        })
+
+        cleaned = clean(raw)
+
+        self.assertEqual(len(cleaned), 1)
+        self.assertEqual(cleaned.iloc[0]["query"], "valid")
+
+        quality = cleaned.attrs["quality"]
+
+        self.assertEqual(quality["missing_dimension"], 2)
+        self.assertEqual(quality["missing_metrics"], 2)
+        self.assertEqual(quality["zero_position"], 1)
+        self.assertEqual(quality["output_rows"], 1)
+        self.assertEqual(quality["excluded_rows"], 5)
 
 
 if __name__ == "__main__":
