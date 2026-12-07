@@ -3,9 +3,12 @@ client_secret*.json
 token.json
 token*.json
 credentials.json
+current_queries.csv
+previous_queries.csv
 
 # Generated reports and local environments
 output/
+output_real/
 data/
 __pycache__/
 *.py[cod]

@@ -1,6 +1,6 @@
 
 from pathlib import Path
-from load_csv import load_csv, normalize_fa
+from load_csv import load_csv
 from clean import clean
 from aggregate import aggregate
 from low_ctr import low_ctr
