@@ -2,6 +2,7 @@ import unittest
 from load_csv import normalize_fa
 import pandas as pd
 from clean import clean
+from low_ctr import low_ctr
 from aggregate import aggregate
 from compare_periods import compare_periods
 from classify_intent_details import classify_intent_details
@@ -102,6 +103,22 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertEqual(classify_intent_details("آدرس کلینیک روانپزشکی")["intent"], "ناوبری")
         self.assertEqual(classify_intent_details("روانپزشک")["intent"], "نامشخص")
         self.assertEqual(classify_intent_details("")["intent"], "نامشخص")
+
+    def test_low_ctr(self):    
+        raw = pd.DataFrame({
+            "query": ["a", "b", "c", "d"],
+            "clicks": [1, 1, 50, 1],
+            "impressions": [1000, 1000, 1000, 100],
+            "position": [5, 5, 5, 5],
+        })
+        result = low_ctr(raw, min_impr=200, max_ctr=0.02)
+        
+        # فقط "a" و "b" (ctr=0.001) باید باشند، "d" چون impressions=100 < 200 حذف می‌شود
+        self.assertEqual(len(result), 2)
+        self.assertIn("a", result["query"].values)
+        self.assertIn("b", result["query"].values)
+        self.assertNotIn("c", result["query"].values)  # ctr=0.05 > 0.02
+        self.assertNotIn("d", result["query"].values)  # impressions=100 < 200
 
 
 if __name__ == "__main__":

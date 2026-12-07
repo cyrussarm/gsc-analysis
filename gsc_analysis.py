@@ -19,10 +19,13 @@ parser.add_argument("--csv-prev", help="CSV بازه قبلی")
 parser.add_argument("--site", help="آدرس property در GSC")
 parser.add_argument("--credentials", default="client_secret.json")
 parser.add_argument("--days", type=int, default=90)
+parser.add_argument("--min-impr", type=int, default=200, help="حداقل نمایش برای فرصت‌های CTR")
+parser.add_argument("--max-ctr", type=float, default=0.02, help="حداکثر CTR قابل قبول برای فرصت‌ها (مثلا 0.02 یعنی ۲٪)")
 parser.add_argument("--lag-days", type=int, default=3)
 parser.add_argument("--end-date")
 parser.add_argument("--all-reports", action="store_true")
 parser.add_argument("--out", default="output")
+parser.add_argument("--min-cohort", type=int, default=3)
 args = parser.parse_args()
 
 if args.days < 1 or args.lag_days < 0:
@@ -55,9 +58,10 @@ print("کنترل کیفیت:", cur.attrs.get("quality", {}))
 # تحلیل‌ها
 q = aggregate(cur, "query")
 results = {
-    "low_ctr_opportunities": low_ctr(cur),
+    "low_ctr_opportunities": low_ctr(cur, min_impr=args.min_impr, max_ctr=args.max_ctr),
     "near_page_one": near_page_one(cur),
 }
+
 if prev is not None:
     comparison = compare_periods(cur, prev)
     comparable = comparison[comparison["observed_both_periods"]]
