@@ -120,6 +120,52 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertNotIn("c", result["query"].values)  # ctr=0.05 > 0.02
         self.assertNotIn("d", result["query"].values)  # impressions=100 < 200
 
+    def test_low_ctr_validation(self):
+        df = pd.DataFrame({
+            "query": ["a", "b"],
+            "clicks": [1, 2],
+            "impressions": [100, 200],
+            "position": [2, 3],
+        })
+        # ورودی‌های معتبر
+        low_ctr(df, max_ctr=0.02)
+        low_ctr(df, min_impr=0)
+        # نوع داده نامعتبر
+        with self.assertRaises(TypeError):
+            low_ctr(df, max_ctr="0.02")
+        with self.assertRaises(TypeError):
+            low_ctr(df, min_impr="200")
+        with self.assertRaises(TypeError):
+            low_ctr(df, max_ctr=True)
+        with self.assertRaises(TypeError):
+            low_ctr(df, min_impr=False)
+        # مقادیر خارج از محدوده
+        with self.assertRaises(ValueError):
+            low_ctr(df, max_ctr=-0.01)
+        with self.assertRaises(ValueError):
+            low_ctr(df, max_ctr=1.2)
+        with self.assertRaises(ValueError):
+            low_ctr(df, min_impr=-1)
+        # مقادیر NaN و بی‌نهایت
+        with self.assertRaises(ValueError):
+            low_ctr(df, max_ctr=float("nan"))
+
+        with self.assertRaises(ValueError):
+            low_ctr(df, min_impr=float("inf"))
+
+        with self.assertRaises(ValueError):
+            low_ctr(df, max_ctr=float("-inf"))
+
+        # مقدار None
+        with self.assertRaises(TypeError):
+            low_ctr(df, max_ctr=None)
+
+        with self.assertRaises(ValueError):
+            low_ctr(df, min_impr=float("nan"))
+
+        with self.assertRaises(ValueError):
+            low_ctr(df, min_impr=float("-inf"))
+
     def test_clean_edge_cases(self):
         raw = pd.DataFrame({
             "query": [
