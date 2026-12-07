@@ -3,22 +3,30 @@ import re
 import pandas as pd
 
 def load_csv(filename):
+    # یکسان سازی نام ستونها
+    # تبدیل نام ستون‌های خروجی کنسول به نام‌های قابل استفاده در برنامه تبدیل شوند 
     normal_names = {
     "Top pages": "page", "Clicks":"clicks",
     "Impressions":"impressions", "CTR":"ctr", "Position":"position",
     "Top queries":"query"}
 
+    # کنترل ستونهای ضروری
     df = pd.read_csv(filename , encoding="utf-8-sig")
     df = df.rename(columns=normal_names)
+
     # آیا همه ستونهای ضروری در فایل داده ها حضور دارند؟
     required = {"clicks", "impressions", "position"}
     missing = required - set(df.columns)
     if missing:
         raise ValueError(f"ستون‌های ضروری نیستند: {missing}")
+
+    # تبدیل سی تی آر به عدد (حذف علامت درصد و تبدیل نوع )
     if 'ctr' in df.columns:
+        # check: API
+        # در نسخه ای پی آی باید این بخش بازنویسی شود. احتمالا ورودی ای پی آی خودش عدد اعشاری است
         df['ctr'] = df['ctr'].str.rstrip("%").astype(float)/100
     else:
-        df['ctr'] =  float("nan")
+        df['ctr'] =  float("nan") # برای تمام ردیفها مقدار گمشده نان قرار بده
     return df
 
 num_fa_en = {
@@ -27,15 +35,25 @@ num_fa_en = {
     "٠":"0", "١":"1", "٢":"2", "٣":"3", "٤":"4",
     "٥":"5", "٦":"6", "٧":"7", "٨":"8", "٩":"9" }
 
+# نرمال سازی کوئری های فارسی برای تحلیل
+# کوئری‌هایی که فقط تفاوت نوشتاری دارند، یکسان شوند
+# استانداردسازی متن نباید باعث ادغام کوئری‌هایی شود که واقعاً تفاوت معنایی دارند
+# توضیح: نیم‌فاصله فارسی حذف نمیشود. نیم فاصله به عنوان یک کوئری جدید در نظر گرفته شده
 def normalize_fa(in_str):
     if not isinstance(in_str,str):
         return in_str
-    in_str = unicodedata.normalize("NFC", in_str)   
+    # Unicode normalization
+    in_str = unicodedata.normalize("NFC", in_str)  
+    # یکسان‌سازی حروف عربی و فارسی 
     in_str = in_str.replace("ك", "ک")
     in_str = in_str.replace("ي", "ی")
+    # حذف کشیدگی
     in_str = in_str.replace("ـ", "")
     in_str = in_str.lower()  
+    # یکسان‌سازی فاصله‌ها
+    # چند فاصله متوالی را به یک فاصله تبدیل می‌کند و فاصله‌های ابتدا و انتها را حذف می‌کند
     in_str = re.sub(r"\s+", " ", in_str).strip()  
+    # تبدیل اعداد فارسی و عربی
     for k, v in num_fa_en.items():
         in_str = in_str.replace(k, v)   
     return in_str
