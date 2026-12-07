@@ -7,6 +7,7 @@ from low_ctr import low_ctr
 from near_page_one  import near_page_one
 from compare_periods import compare_periods
 from make_demo import make_demo
+from report import generate_html_report
 from classify_intent_details import classify_intent_details
 from plots import plot_barh, plot_intent, plot_ctr_vs_position
 import pandas as pd 
@@ -26,6 +27,8 @@ parser.add_argument("--end-date")
 parser.add_argument("--all-reports", action="store_true")
 parser.add_argument("--out", default="output")
 parser.add_argument("--min-cohort", type=int, default=3)
+parser.add_argument("--page-csv", help="مسیر فایل Pages.csv از GSC")
+parser.add_argument("--device-csv", help="مسیر فایل Devices.csv از GSC")
 args = parser.parse_args()
 
 if args.days < 1 or args.lag_days < 0:
@@ -62,6 +65,26 @@ results = {
     "near_page_one": near_page_one(cur),
 }
 
+# تحلیل صفحات (اختیاری)
+if args.page_csv:
+    pages = clean(load_csv(args.page_csv), "page")
+    pages_agg = aggregate(pages, "page")
+    pages_agg.to_csv(out / "pages_summary.csv", index=False, encoding="utf-8-sig")
+    print(f"pages_summary: {len(pages_agg)} ردیف")
+    
+    # ۱۰ صفحه برتر بر اساس کلیک
+    pages_agg.nlargest(10, "clicks").to_csv(out / "pages_top_clicks.csv", index=False, encoding="utf-8-sig")
+
+# تحلیل دستگاه‌ها (اختیاری)
+if args.device_csv:
+    devices = clean(load_csv(args.device_csv), "device")
+    devices_agg = aggregate(devices, "device")
+    devices_agg.to_csv(out / "devices_summary.csv", index=False, encoding="utf-8-sig")
+    print(f"devices_summary: {len(devices_agg)} ردیف")
+    
+    # مقایسه CTR موبایل و دسکتاپ
+    print(devices_agg[["device", "clicks", "impressions", "ctr", "position"]].to_string())
+
 if prev is not None:
     comparison = compare_periods(cur, prev)
     comparable = comparison[comparison["observed_both_periods"]]
@@ -88,6 +111,12 @@ plot_intent(q, out / "intent.png")
 # خلاصه
 print(f"عبارت‌ها: {len(q)} | کلیک: {int(q.clicks.sum())} | نمایش: {int(q.impressions.sum())}")
 print(f"خروجی در {out.resolve()} ذخیره شد.")
+generate_html_report(
+    out, 
+    blog_name="روند دیجیتال", 
+    blog_url="https://ravanddigital.ir", 
+    github_url="https://github.com/your-username/gsc-analyzer"
+)
 
 
     
