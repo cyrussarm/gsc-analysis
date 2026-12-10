@@ -103,6 +103,65 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertEqual(classify_intent_details("آدرس کلینیک روانپزشکی")["intent"], "ناوبری")
         self.assertEqual(classify_intent_details("روانپزشک")["intent"], "نامشخص")
         self.assertEqual(classify_intent_details("")["intent"], "نامشخص")
+        # عبارت‌های مرزی
+        self.assertEqual(
+            classify_intent_details("روش درمان اضطراب چیست")["intent"],
+            "اطلاعاتی"
+        )
+        
+        self.assertEqual(
+            classify_intent_details("بهترین روش درمان اضطراب")["intent"],
+            "اطلاعاتی"
+        )
+        
+        self.assertEqual(
+            classify_intent_details("مشاوره درباره علائم اضطراب")["intent"],
+            "ترکیبی/مبهم"
+        )
+
+    def test_classify_intent_details(self):
+        # چند سیگنال در یک Intent
+        result = classify_intent_details("قیمت و رزرو کلینیک")
+
+        self.assertEqual(result["intent"], "تراکنشی")
+        self.assertEqual(result["intent_subtype"], "اقدام/رزرو؛ قیمت/هزینه")
+        self.assertEqual(result["intent_rule_strength"], "چند نشانه")
+        self.assertTrue(result["intent_manual_review"])
+
+        # سیگنال‌های متعارض از دو Intent
+        result = classify_intent_details("آدرس و قیمت کلینیک")
+
+        self.assertEqual(result["intent"], "ترکیبی/مبهم")
+        self.assertEqual(result["intent_subtype"], "چند سیگنال")
+        self.assertEqual(result["intent_rule_strength"], "متعارض")
+        self.assertTrue(result["intent_manual_review"])
+
+        # فقط یک سیگنال
+        result = classify_intent_details("علائم اضطراب")
+
+        self.assertEqual(result["intent"], "اطلاعاتی")
+        self.assertEqual(result["intent_rule_strength"], "قاعده روشن")
+        self.assertFalse(result["intent_manual_review"])
+
+        # بدون سیگنال
+        result = classify_intent_details("روانپزشک")
+
+        self.assertEqual(result["intent"], "نامشخص")
+        self.assertEqual(result["intent_rule_strength"], "بدون نشانه")
+        self.assertTrue(result["intent_manual_review"])
+
+    def test_classify_intent_invalid_input(self):
+        invalid_inputs = [None, 123, 45.6, [], ["رزرو"], {}]
+
+        for query in invalid_inputs:
+            with self.subTest(query=query):
+                result = classify_intent_details(query)
+
+                self.assertEqual(result["intent"], "نامشخص")
+                self.assertEqual(result["intent_subtype"], "نامشخص")
+                self.assertEqual(result["intent_signals"], "")
+                self.assertEqual(result["intent_rule_strength"], "بدون نشانه")
+                self.assertTrue(result["intent_manual_review"])
 
     def test_low_ctr(self):    
         raw = pd.DataFrame({

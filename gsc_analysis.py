@@ -118,3 +118,16 @@ generate_html_report(
     github_url="https://github.com/your-username/gsc-analyzer"
 )
 
+
+queries = [
+    "کلینیک ترک سیگار در غرب تهران",
+    "افسردگی بعد ترک سیگار چقدر طول می‌کشد",
+    "دکتر ترک سیگار",
+    "مشاور ترک سیگار",
+    "روانپزشک یا روانشناس",
+    "علایم ترک سیگار",
+]
+
+for query in queries:
+    result = classify_intent_details(query)
+    print(query, result)
