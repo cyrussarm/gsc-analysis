@@ -1,8 +1,10 @@
 import unittest
 from load_csv import normalize_fa
 import pandas as pd
+import numpy as np
 from clean import clean
 from low_ctr import low_ctr
+from near_page_one import near_page_one
 from aggregate import aggregate
 from compare_periods import compare_periods
 from classify_intent_details import classify_intent_details
@@ -29,7 +31,7 @@ class GSCAnalysisTests(unittest.TestCase):
         cleaned = clean(raw)
 
         # ۳ ردیف معتبر: دو "ی کلمه" (ادغام‌شده) + "over"
-        self.assertEqual(len(cleaned), 3)
+        self.assertEqual(len(cleaned), 2)
 
         # query نرمال شده
         self.assertIn("ی کلمه", cleaned["query"].values)
@@ -37,13 +39,13 @@ class GSCAnalysisTests(unittest.TestCase):
         # quality
         q = cleaned.attrs["quality"]
         self.assertEqual(q["input_rows"], 6)
-        self.assertEqual(q["output_rows"], 3)
-        self.assertEqual(q["excluded_rows"], 3)
-    
-        # ctr دوباره محاسبه شده
-        self.assertAlmostEqual(cleaned.loc[cleaned["query"] == "over", "ctr"].iloc[0], 5/3)
+        self.assertEqual(q["output_rows"], 2)
+        self.assertEqual(q["excluded_rows"], 4)
 
-    def test_aggregate(self):    
+        # # ctr دوباره محاسبه شده
+        # self.assertAlmostEqual(cleaned.loc[cleaned["query"] == "over", "ctr"].iloc[0], 5/3)
+
+    def test_aggregate(self):
         raw = pd.DataFrame({
             "query": ["x", "x", "y"],
             "clicks": [1, 2, 5],
@@ -67,7 +69,7 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertTrue(result_empty.empty)
         self.assertIn("ctr", result_empty.columns)
 
-    def test_compare_periods(self):    
+    def test_compare_periods(self):
         cur = pd.DataFrame({
             "query": ["a", "b", "d"],
             "clicks": [10, 5, 3],
@@ -97,7 +99,7 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertEqual(result.loc["d", "clicks_change"], 3)
         self.assertTrue(pd.isna(result.loc["d", "position_change"]))
 
-    def test_classify_intent(self):    
+    def test_classify_intent(self):
         self.assertEqual(classify_intent_details("رزرو نوبت دکتر متخصص")["intent"], "تراکنشی")
         self.assertEqual(classify_intent_details("علائم اضطراب چیست")["intent"], "اطلاعاتی")
         self.assertEqual(classify_intent_details("آدرس کلینیک روانپزشکی")["intent"], "ناوبری")
@@ -108,12 +110,12 @@ class GSCAnalysisTests(unittest.TestCase):
             classify_intent_details("روش درمان اضطراب چیست")["intent"],
             "اطلاعاتی"
         )
-        
+
         self.assertEqual(
             classify_intent_details("بهترین روش درمان اضطراب")["intent"],
             "اطلاعاتی"
         )
-        
+
         self.assertEqual(
             classify_intent_details("مشاوره درباره علائم اضطراب")["intent"],
             "ترکیبی/مبهم"
@@ -163,7 +165,7 @@ class GSCAnalysisTests(unittest.TestCase):
                 self.assertEqual(result["intent_rule_strength"], "بدون نشانه")
                 self.assertTrue(result["intent_manual_review"])
 
-    def test_low_ctr(self):    
+    def test_low_ctr(self):
         raw = pd.DataFrame({
             "query": ["a", "b", "c", "d"],
             "clicks": [1, 1, 50, 1],
@@ -254,6 +256,177 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertEqual(quality["output_rows"], 1)
         self.assertEqual(quality["excluded_rows"], 5)
 
+    def setUp(self):
+        self.df = pd.DataFrame({
+            "query": [
+                "query_1",
+                "query_2",
+                "query_3",
+                "query_4",
+                "query_5",
+                "query_6",
+            ],
+            "clicks": [10, 8, 5, 3, 2, 1],
+            "impressions": [200, 150, 120, 180, 90, 300],
+            "position": [8.5, 9.8, 10.5, 15.2, 18.0, 22.0],
+        })
+
+
+
+    def test_pos_bucket(self):
+        result = near_page_one(self.df)
+
+        buckets = result.set_index("query")["pos_bucket"]
+
+        self.assertEqual(buckets["query_1"], "انتهای صفحه اول")
+        self.assertEqual(buckets["query_2"], "انتهای صفحه اول")
+        self.assertEqual(buckets["query_3"], "صفحه دوم")
+        self.assertEqual(buckets["query_4"], "صفحه دوم")
+
+        self.assertNotIn("query_6", buckets.index)
+
+    def test_empty_result(self):
+        result = near_page_one(self.df, min_impr=1000)
+
+        self.assertTrue(result.empty)
+        self.assertIsInstance(result, pd.DataFrame)
+        self.assertIn("pos_bucket", result.columns)
+
+    def test_sort_by_impressions(self):
+        result = near_page_one(self.df)
+        self.assertTrue(result["impressions"].is_monotonic_decreasing)
+
+    def test_min_impression(self):
+        min_impression = 100
+        result = near_page_one(self.df, min_impr=min_impression)
+        self.assertFalse(result.empty)
+        self.assertTrue((result["impressions"]>=min_impression).all())
+
+    def test_custom_range(self):
+        result = near_page_one(self.df, lo=9, hi=15)
+        self.assertEqual(len(result),2)
+        self.assertTrue((result["position"]>=9.0).all())
+        self.assertTrue((result["position"]<=15.0).all())
+        self.assertEqual(result.loc[result["query"] == "query_2", "pos_bucket"].iloc[0], "انتهای صفحه اول")
+        self.assertEqual(result.loc[result["query"] == "query_3", "pos_bucket"].iloc[0], "صفحه دوم")
+
+
+    def test_invalid_numeric_inputs(self):
+        invalid_cases = [
+            {"min_impr": -1},
+            {"min_impr": float("nan")},
+            {"min_impr": float("inf")},
+            {"lo": 0},
+            {"lo": -1},
+            {"lo": float("nan")},
+            {"hi": float("nan")},
+            {"hi": float("inf")},
+            {"min_impr": True},
+            {"lo": True},
+            {"hi": True},
+            {"min_impr": "100"},
+            {"min_impr": None},
+            {"lo": "8"},
+            {"lo": None},
+            {"hi": "20"},
+            {"hi": None},]
+
+        for kwargs in invalid_cases:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises((ValueError, TypeError)):
+                    near_page_one(self.df, **kwargs)
+
+    def test_pos_bucket_boundaries(self):
+        df = pd.DataFrame({
+            "query": ["q1", "q2", "q3", "q4"],
+            "clicks": [5, 5, 5, 5],
+            "impressions": [100, 100, 100, 100],
+            "position": [8, 10, 10.1, 20],
+        })
+
+        result = near_page_one(df)
+        buckets = result.set_index("query")["pos_bucket"]
+
+        self.assertEqual(buckets["q1"], "انتهای صفحه اول")
+        self.assertEqual(buckets["q2"], "انتهای صفحه اول")
+        self.assertEqual(buckets["q3"], "صفحه دوم")
+        self.assertEqual(buckets["q4"], "صفحه دوم")
+
+    def test_multiple_grouping_columns(self):
+        df = pd.DataFrame({
+            "query": ["خرید لپ تاپ", "خرید لپ تاپ", "قیمت لپ تاپ"],
+            "page": ["/laptop-a", "/laptop-b", "/laptop-a"],
+            "clicks": [10, 5, 8],
+            "impressions": [200, 150, 180],
+            "position": [9, 12, 10],
+        })
+
+        result = near_page_one(df, by=["query", "page"])
+
+        self.assertEqual(len(result), 3)
+        self.assertIn("query", result.columns)
+        self.assertIn("page", result.columns)
+        self.assertIn("pos_bucket", result.columns)
+
+        self.assertEqual(
+        result.loc[result["page"] == "/laptop-a", "impressions"].tolist(),
+        [200, 180] )
+
+        self.assertEqual(
+            result.loc[result["page"] == "/laptop-b", "impressions"].tolist(),
+            [150] )
+
+    def test_invalid_position_rows(self):
+        df = pd.DataFrame({
+            "query": ["q1", "q2", "q3"],
+            "clicks": [10, 5, 3],
+            "impressions": [200, 150, 120],
+            "position": [9, float("nan"), 15],
+        })
+
+        result = near_page_one(df)
+
+        self.assertEqual(len(result), 2)
+        self.assertNotIn("q2", result["query"].values)
+
+    def test_clean_validation(self):
+        df = pd.DataFrame({
+            "query": ["A", "B", "C", "D"],
+            "clicks": [10, "inf", 5, 2],
+            "impressions": [100, 200, 100, 50],
+            "position": [5, 8, "-inf", 4],
+            "ctr": [0.1, 0.2, 0.05, "inf"],
+        })
+
+        cleaned = clean(df)
+        result = cleaned.attrs.get("quality", {})
+        self.assertEqual(result["infinite_metrics"],3)
+
+        # ردیف‌های B و C به دلیل معیارهای ناقص حذف شوند.
+        result = cleaned["query"].to_list()
+        result = [s.lower() for s in result]
+        self.assertEqual(result, ["a", "d"])
+
+        # بررسی حذف تمام مقادیر Infinity از خروجی
+        self.assertFalse(
+        np.isinf(
+            cleaned[["clicks", "impressions", "position", "ctr"]]
+        ).any().any() )
+
+        df = pd.DataFrame({
+            "query": ["A", "B", "C", "D"],
+            "clicks": [101, "inf", 5, 2],
+            "impressions": [100, 200, 100, 50],
+            "position": [5, 8, "-inf", 4],
+            "ctr": [0.1, 0.2, 0.05, "inf"],
+        })
+
+        cleaned = clean(df)
+        result = cleaned.attrs.get("quality", {})
+        self.assertEqual(result["clicks_over_impressions"],1)
+        self.assertEqual(result["excluded_rows"], 3)
+        self.assertEqual(result["output_rows"], 1)
+        self.assertNotIn("A", cleaned["query"].values)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

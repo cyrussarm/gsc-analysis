@@ -6,7 +6,7 @@
 #
 # توجه: آستانه‌های پیش‌فرض پارامترهای تحلیلی این ابزار هستند، نه قوانین عمومی گوگل
 # یا استانداردهای سئو. بسته به نوع سایت و حجم داده باید قابل تنظیم باشند.
-import pandas as pd 
+import pandas as pd
 import numpy as np
 from aggregate import aggregate
 

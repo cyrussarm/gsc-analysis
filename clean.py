@@ -31,7 +31,13 @@ def clean(df, dimension="query"):
 
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-        # تبدیل inf و -inf به NaN
+    infinite_ = int(
+            np.isinf(
+            df[["clicks", "impressions", "position", "ctr"]]
+            ).any(axis=1).sum())
+
+    # تبدیل inf و -inf به NaN
+    for col in numeric_cols:
         df[col] = df[col].replace([np.inf, -np.inf], np.nan)
 
     # گزارش کیفیت اولیه
@@ -83,6 +89,15 @@ def clean(df, dimension="query"):
         "ctr_above_100_percent": int(
             (df["ctr"] > 1).sum()
         ),
+
+        "infinite_metrics": infinite_,
+
+        "missing_clicks": int(df["clicks"].isna().sum()),
+        "missing_impressions": int(df["impressions"].isna().sum()),
+        "missing_position": int(df["position"].isna().sum()),
+        "negative_clicks": int((df["clicks"] < 0).sum()),
+        "negative_impressions": int((df["impressions"] < 0).sum()),
+        "negative_position": int((df["position"] < 0).sum()),
     }
 
     # اعتبارسنجی ردیف‌ها
@@ -94,6 +109,7 @@ def clean(df, dimension="query"):
         & (df["clicks"] >= 0)
         & (df["impressions"] > 0)
         & (df["position"] > 0)
+        & (df["clicks"] <= df["impressions"])
     )
 
     cleaned = df.loc[valid].copy()
