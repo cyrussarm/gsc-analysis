@@ -464,7 +464,7 @@ for name, frame in results.items():
 
 # نمودارها
 plot_ctr_vs_position(q, out / "ctr_vs_position.png")
-plot_barh(results["low_ctr_opportunities"], "query", "potential_click_gap", "شکاف بالقوه CTR نسبت به میانه گروه", out / "low_ctr_top.png")
+plot_barh(results["low_ctr_opportunities"], "query", "potential_click_gap", f"شکاف بالقوه کلیک تا CTR هدف ({args.max_ctr * 100:g}٪)", out / "low_ctr_top.png")
 plot_barh(results["near_page_one"], "query", "impressions", "عبارت‌های رتبه ۸ تا ۲۰", out / "near_page_one_top.png")
 plot_intent(q, out / "intent.png")
 

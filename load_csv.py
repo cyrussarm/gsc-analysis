@@ -8,7 +8,7 @@ def load_csv(filename):
     normal_names = {
     "Top pages": "page", "Clicks":"clicks",
     "Impressions":"impressions", "CTR":"ctr", "Position":"position",
-    "Top queries":"query"}
+    "Top queries":"query", "Device":"device"}
 
     # کنترل ستونهای ضروری
     df = pd.read_csv(filename , encoding="utf-8-sig")

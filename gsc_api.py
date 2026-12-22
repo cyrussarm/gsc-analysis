@@ -15,7 +15,8 @@ CREDENTIALS_FILE = "credentials.json"
 #  گوگل چه مجوزهایی را برای این برنامه تأیید کرده است؟
 TOKEN_FILE = "token.json"
 
-SITE_URL = "sc-domain:drmehrnazrezvanfard.ir"
+# برای اجرای مستقیم این فایل؛ مثال: sc-domain:example.com
+SITE_URL = os.environ.get("GSC_SITE_URL")
 
 """ شروع
   |
@@ -130,13 +131,17 @@ def get_search_analytics(
 
 
 if __name__ == "__main__":
+    if not SITE_URL:
+        raise SystemExit("متغیر محیطی GSC_SITE_URL را تنظیم کنید.")
+
     service = get_service()
 
     df = get_search_analytics(
         service,
         start_date="2026-12-01",
         end_date="2026-12-10",
-        dimensions=["query", "page"]
+        dimensions=["query", "page"],
+        site_url=SITE_URL
     )
 
     query_pages = df.groupby("query")["page"].unique()
