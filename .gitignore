@@ -9,6 +9,7 @@ previous_queries.csv
 # Generated reports and local environments
 output/
 output_real/
+output_demo/
 data/
 __pycache__/
 *.py[cod]

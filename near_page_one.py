@@ -42,14 +42,14 @@ def near_page_one(df, by="query", min_impr=100, lo=8, hi=20):
         raise ValueError("hi must be finite")
 
     if hi<lo:
-        raise ValueError("hi must be greater than lo")
+        raise ValueError("hi must be greater than or equal to lo")
 
     g = aggregate(df, keys)
 
     result = g[(g["position"] >= lo) & (g["position"] <= hi) & (g["impressions"] >= min_impr)].copy()
     conditions = [
     result["position"].between(8, 10, inclusive="both"),
-    result["position"].between(10, 20, inclusive="right")
+    (result["position"] > 10) & (result["position"] <= 20)
                  ]
 
     choices = ["انتهای صفحه اول", "صفحه دوم"]

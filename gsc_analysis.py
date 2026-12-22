@@ -13,7 +13,9 @@ from classify_intent_details import classify_intent_details
 from plots import plot_barh, plot_intent, plot_ctr_vs_position
 from query_page_performance import query_page_performance
 from gsc_api import get_service, get_search_analytics
+from query_page_analysis import analyze_query_pages
 import pandas as pd
+
 
 import argparse
 parser = argparse.ArgumentParser(description="تحلیل Google Search Console")
@@ -38,6 +40,8 @@ args = parser.parse_args()
 if args.days < 1 or args.lag_days < 0:
     parser.error("--days باید مثبت و --lag-days نامنفی باشد")
 
+page_quality = None
+
 # تعیین روش دریافت داده
 modes = [args.demo, bool(args.csv), args.api]
 
@@ -51,20 +55,12 @@ if args.api and not args.site:
     parser.error("در حالت API باید --site را مشخص کنی")
 
 if args.demo:
-    cur, prev = make_demo()
-    query_page_df = (
-        query_page_performance(cur)
-        if "page" in cur.columns else None
-    )
+    cur, prev, page_data = make_demo()
+    page_quality = page_data.attrs.get("quality", {}).copy()
 
 elif args.csv:
     cur = load_csv(args.csv)
     prev = load_csv(args.csv_prev) if args.csv_prev else None
-
-    query_page_df = (
-        query_page_performance(cur)
-        if "page" in cur.columns else None
-    )
 
 elif args.api:
     service = get_service(args.credentials)
@@ -90,6 +86,24 @@ elif args.api:
         args.site
     )
 
+    # دریافت عملکرد مستقل Page در بازه جاری
+    page_current = get_search_analytics(
+        service,
+        start_date.isoformat(),
+        end_date.isoformat(),
+        ["page"],
+        args.site
+    )
+
+    # دریافت عملکرد مستقل Page در بازه قبلی
+    page_previous = get_search_analytics(
+        service,
+        prev_start_date.isoformat(),
+        prev_end_date.isoformat(),
+        ["page"],
+        args.site
+)
+
     # دریافت داده‌های بازه قبلی برای مقایسه
     prev = get_search_analytics(
         service,
@@ -98,6 +112,7 @@ elif args.api:
         ["query"],
         args.site
     )
+
 
     # دریافت جداگانه عملکرد Query و Page در بازه جاری
     page_data = get_search_analytics(
@@ -108,8 +123,30 @@ elif args.api:
         args.site
     )
 
-    page_data = clean(page_data, "query")
-    query_page_df = query_page_performance(page_data)
+    # دریافت عملکرد Query و Page در بازه قبلی
+    query_page_previous = get_search_analytics(
+        service,
+        prev_start_date.isoformat(),
+        prev_end_date.isoformat(),
+        ["query", "page"],
+        args.site
+    )
+
+    # بررسی ترکیب‌های ابعادی تکراری در داده‌های Query-Page
+    duplicate_rows = page_data[
+        page_data.duplicated(
+            subset=["query", "page"],
+            keep=False
+        )
+    ].sort_values(
+        by=["query", "page"]
+    )
+
+    print("\nردیف‌های دارای ترکیب Query-Page تکراری:")
+    print(duplicate_rows.to_string(index=False))
+
+
+    page_quality = page_data.attrs.get("quality", {}).copy()
 
     print(
         f"بازه جاری: {start_date} تا {end_date}"
@@ -126,9 +163,87 @@ elif args.api:
 out = Path(args.out)
 out.mkdir(parents=True, exist_ok=True)
 
+# ذخیره عملکرد مستقل Page در بازه جاری
+if args.api:
+    page_current.to_csv(
+        out / "pages_current.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+    print(f"عملکرد Page در بازه جاری: {len(page_current)} ردیف")
+
+    page_previous.to_csv(
+        out / "pages_previous.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+    print(f"عملکرد Page در بازه قبلی: {len(page_previous)} ردیف")
+
+    # ذخیره داده خام Query-Page در بازه جاری
+    page_data.to_csv(
+        out / "query_page_current_raw.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    # ذخیره داده خام Query-Page در بازه قبلی
+    query_page_previous.to_csv(
+        out / "query_page_previous_raw.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    print(
+        f"عملکرد Query و Page در بازه قبلی: "
+        f"{len(query_page_previous)} ردیف"
+    )
+
+    # ذخیره داده‌های خام Query برای هر دو دوره
+    cur.to_csv(
+        out / "query_current.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    prev.to_csv(
+        out / "query_previous.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+# نگهداری نسخه خام برای ساخت Query-Page
+query_page_source = cur.copy() if "page" in cur.columns else None
+
+# پاک‌سازی داده‌های Query-Page
+if args.api or args.demo:
+    page_data = clean(page_data, "query")
+    page_quality = page_data.attrs.get("quality", {}).copy()
+
 # پاکسازی + گزارش کیفیت
 cur = clean(cur, "query")
 prev = clean(prev, "query") if prev is not None else None
+
+if args.api or args.demo:
+    query_page_df = query_page_performance(page_data)
+else:
+    if query_page_source is not None:
+        query_page_clean = clean(query_page_source, "query")
+        page_quality = query_page_clean.attrs.get("quality", {}).copy()
+        query_page_df = query_page_performance(query_page_clean)
+    else:
+        query_page_df = None
+
+duplicate_query_rows = cur[
+    cur.duplicated(
+        subset=["query"],
+        keep=False
+    )
+].sort_values("query")
+
+print("\nردیف‌های دارای Query تکراری پس از نرمال‌سازی:")
+print(duplicate_query_rows.to_string(index=False))
+
+# عملکرد Query و Page
 # عملکرد Query و Page
 if query_page_df is not None:
     query_page_df.to_csv(
@@ -138,15 +253,29 @@ if query_page_df is not None:
     )
 
     print(f"عملکرد Query و Page: {len(query_page_df)} ردیف")
+
+    multi_page_queries, multi_page_details = analyze_query_pages(
+        query_page_df
+    )
+
 else:
     print(
         "هشدار: داده Query و Page موجود نیست؛ "
         "گزارش عملکرد Query و Page تولید نشد."
     )
 
+    multi_page_queries = pd.DataFrame()
+    multi_page_details = pd.DataFrame()
+
+
 quality_rows = [{"period": "current", **cur.attrs.get("quality", {})}]
 if prev is not None:
     quality_rows.append({"period": "previous", **prev.attrs.get("quality", {})})
+if page_quality is not None:
+    quality_rows.append({
+        "period": "current_query_page",
+        **page_quality
+    })
 pd.DataFrame(quality_rows).to_csv(out / "data_quality.csv", index=False, encoding="utf-8-sig")
 print("کنترل کیفیت:", cur.attrs.get("quality", {}))
 
@@ -221,14 +350,64 @@ report_metadata["query_page_rows"] = (
 
 
 # تحلیل صفحات (اختیاری)
+
+# تحلیل صفحات
 if args.page_csv:
+    # ورودی CSV
     pages = clean(load_csv(args.page_csv), "page")
     pages_agg = aggregate(pages, "page")
-    pages_agg.to_csv(out / "pages_summary.csv", index=False, encoding="utf-8-sig")
+
+    pages_agg.to_csv(
+        out / "pages_summary.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
     print(f"pages_summary: {len(pages_agg)} ردیف")
 
     # ۱۰ صفحه برتر بر اساس کلیک
-    pages_agg.nlargest(10, "clicks").to_csv(out / "pages_top_clicks.csv", index=False, encoding="utf-8-sig")
+    pages_agg.nlargest(10, "clicks").to_csv(
+        out / "pages_top_clicks.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+elif args.api:
+    # ورودی API
+    pages_cur_clean = clean(page_current, "page")
+    pages_prev_clean = clean(page_previous, "page")
+
+    pages_agg = aggregate(pages_cur_clean, "page")
+
+    pages_agg.to_csv(
+        out / "pages_summary.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+    print(f"pages_summary: {len(pages_agg)} ردیف")
+
+    # ۱۰ صفحه برتر بر اساس کلیک
+    pages_agg.nlargest(10, "clicks").to_csv(
+        out / "pages_top_clicks.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    # مقایسه عملکرد صفحات در دو دوره
+    pages_comparison = compare_periods(
+        pages_cur_clean,
+        pages_prev_clean,
+        by="page",
+        **compare_settings
+    )
+
+    pages_comparison.to_csv(
+        out / "pages_comparison.csv",
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    print(f"pages_comparison: {len(pages_comparison)} ردیف")
+
 
 # تحلیل دستگاه‌ها (اختیاری)
 if args.device_csv:
@@ -297,5 +476,7 @@ generate_html_report(
     blog_name="روند دیجیتال",
     blog_url="https://ravanddigital.ir",
     github_url="https://github.com/cyrussarm/gsc-analysis",
-    metadata=report_metadata
+    metadata=report_metadata,
+    multi_page_queries=multi_page_queries,
+    multi_page_details=multi_page_details
 )

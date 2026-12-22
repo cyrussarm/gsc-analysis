@@ -1,6 +1,7 @@
 from pathlib import Path
 import pandas as pd
 from html import escape
+from page_titles import get_page_title
 
 COLUMN_LABELS = {
     # ابعاد داده
@@ -95,6 +96,11 @@ COLUMN_LABELS = {
     # وضعیت بهبود رتبه
     "position_improved": "بهبود رتبه",
 
+    "normalization_collision_rows": "ردیف‌های درگیر برخورد نرمال‌سازی",
+
+    "duplicate_raw_dimension_rows": "ردیف‌های دارای ابعاد خام تکراری",
+    "duplicate_dimension_rows": "ردیف‌های دارای ابعاد نرمال‌شده تکراری",
+
 
 }
 
@@ -139,10 +145,20 @@ def format_report_table(df):
 
     return translate_columns(df)
 
+def render_page_link(url):
+    title = get_page_title(url) or url
+
+    return (
+        f'<a href="{escape(url, quote=True)}" '
+        f'target="_blank" rel="noopener noreferrer">'
+        f'{escape(title)}</a>'
+    )
+
 def generate_html_report(out_dir,
     title="گزارش تحلیل Search Console",
     blog_name="روند دیجیتال", blog_url="https://ravanddigital.ir",
-    github_url="https://github.com/cyrussarm/gsc-analysis", metadata=None):
+    github_url="https://github.com/cyrussarm/gsc-analysis", metadata=None,
+    multi_page_queries=None, multi_page_details=None):
 
     metadata = metadata or {}
     data_source = metadata.get("data_source", "نامشخص")
@@ -163,6 +179,233 @@ def generate_html_report(out_dir,
     growth = pd.read_csv(out_dir / "growth.csv", encoding="utf-8-sig") if (out_dir / "growth.csv").exists() else pd.DataFrame()
     declines = pd.read_csv(out_dir / "declines.csv", encoding="utf-8-sig") if (out_dir / "declines.csv").exists() else pd.DataFrame()
     quality = pd.read_csv(out_dir / "data_quality.csv", encoding="utf-8-sig") if (out_dir / "data_quality.csv").exists() else pd.DataFrame()
+    # داده‌های عملکرد صفحات
+    pages_summary_path = out_dir / "pages_summary.csv"
+    pages_comparison_path = out_dir / "pages_comparison.csv"
+
+    pages_summary = (
+        pd.read_csv(pages_summary_path, encoding="utf-8-sig")
+        if pages_summary_path.exists()
+        else pd.DataFrame()
+    )
+
+    pages_comparison = (
+        pd.read_csv(pages_comparison_path, encoding="utf-8-sig")
+        if pages_comparison_path.exists()
+        else pd.DataFrame()
+    )
+
+    # شاخص‌های عملکرد صفحات
+    page_metrics = {}
+
+    if not pages_summary.empty:
+        total_page_clicks = pages_summary["clicks"].sum()
+        total_page_impressions = pages_summary["impressions"].sum()
+
+        top_pages = pages_summary.nlargest(5, "clicks").copy()
+
+        top_page_clicks = (
+            top_pages.iloc[0]["clicks"]
+            if not top_pages.empty
+            else 0
+        )
+
+        top_page_share = (
+            top_page_clicks / total_page_clicks * 100
+            if total_page_clicks > 0
+            else None
+        )
+
+        top_3_clicks = top_pages.head(3)["clicks"].sum()
+
+        top_3_share = (
+            top_3_clicks / total_page_clicks * 100
+            if total_page_clicks > 0
+            else None
+        )
+
+        page_metrics = {
+            "total_clicks": total_page_clicks,
+            "total_impressions": total_page_impressions,
+            "page_count": len(pages_summary),
+            "top_pages": top_pages,
+            "top_page_share": top_page_share,
+            "top_3_share": top_3_share,
+        }
+
+        # تحلیل تغییرات کلیک صفحات
+    page_changes = pd.DataFrame()
+
+    if not pages_comparison.empty:
+        comparable_pages = pages_comparison[
+            pages_comparison["observed_both_periods"] == True
+        ].copy()
+
+        page_changes = comparable_pages[
+            comparable_pages["clicks_status"].isin(["رشد", "افت"])
+        ].copy()
+
+        page_growth = page_changes[
+            page_changes["clicks_status"] == "رشد"
+        ].sort_values("clicks_change", ascending=False)
+
+        page_declines = page_changes[
+            page_changes["clicks_status"] == "افت"
+        ].sort_values("clicks_change")
+
+        pages_without_previous_data = pages_comparison[
+            pages_comparison["observed_both_periods"] == False
+        ].copy()
+    else:
+        page_growth = pd.DataFrame()
+        page_declines = pd.DataFrame()
+        pages_without_previous_data = pd.DataFrame()
+
+    # محاسبه عملکرد کلی صفحات در دو دوره
+    page_period_metrics = None
+
+    period_columns = [
+        "clicks_cur",
+        "clicks_prev",
+        "impressions_cur",
+        "impressions_prev",
+    ]
+
+    if (
+        not pages_comparison.empty
+        and all(col in pages_comparison.columns for col in period_columns)
+    ):
+        period_data = pages_comparison[period_columns].apply(
+            pd.to_numeric,
+            errors="coerce"
+        )
+
+        # فقط در صورت کامل بودن مقادیر، مجموع‌ها محاسبه شوند
+        if period_data.notna().all().all():
+
+            current_clicks = period_data["clicks_cur"].sum()
+            previous_clicks = period_data["clicks_prev"].sum()
+
+            current_impressions = period_data["impressions_cur"].sum()
+            previous_impressions = period_data["impressions_prev"].sum()
+
+            page_period_metrics = {
+                "current_clicks": current_clicks,
+                "previous_clicks": previous_clicks,
+                "clicks_change": current_clicks - previous_clicks,
+                "clicks_change_pct": (
+                    (current_clicks - previous_clicks)
+                    / previous_clicks * 100
+                    if previous_clicks > 0
+                    else None
+                ),
+                "current_impressions": current_impressions,
+                "previous_impressions": previous_impressions,
+                "impressions_change": (
+                    current_impressions - previous_impressions
+                ),
+                "impressions_change_pct": (
+                    (current_impressions - previous_impressions)
+                    / previous_impressions * 100
+                    if previous_impressions > 0
+                    else None
+                ),
+            }
+
+    # کنترل تطابق مجموع داده‌های دو فایل صفحات
+    page_summary_consistent = False
+
+    if page_period_metrics is not None and page_metrics:
+        page_summary_consistent = (
+            page_period_metrics["current_clicks"]
+            == page_metrics["total_clicks"]
+            and
+            page_period_metrics["current_impressions"]
+            == page_metrics["total_impressions"]
+        )
+
+    # شناسایی مهم‌ترین صفحات دارای رشد و افت
+    top_page_growth = (
+        page_growth.iloc[0]
+        if not page_growth.empty
+        else None
+    )
+
+    top_page_decline = (
+        page_declines.iloc[0]
+        if not page_declines.empty
+        else None
+    )
+    print("تطابق داده‌های صفحات:", page_summary_consistent)
+
+    # محاسبه میزان تمرکز رشد کلیک صفحات
+    growth_concentration = None
+
+    if (
+        page_period_metrics is not None
+        and page_summary_consistent
+        and page_period_metrics["clicks_change"] > 0
+        and top_page_growth is not None
+    ):
+        total_clicks_growth = page_period_metrics["clicks_change"]
+
+        growth_concentration = (
+            top_page_growth["clicks_change"]
+            / total_clicks_growth
+            * 100
+        )
+
+    # محاسبه میزان تمرکز افت خالص کلیک صفحات
+    decline_concentration = None
+
+    if (
+            page_period_metrics is not None
+            and page_summary_consistent
+            and page_period_metrics["clicks_change"] < 0
+            and top_page_decline is not None
+        ):
+
+        total_clicks_decline = abs(page_period_metrics["clicks_change"])
+
+        decline_concentration = (
+            abs(top_page_decline["clicks_change"])
+            / total_clicks_decline
+            * 100
+            )
+
+    # آماده‌سازی یافته‌های اصلی گزارش
+    executive_findings = []
+
+    if page_period_metrics is not None and page_summary_consistent:
+
+        # تغییر کلیک صفحات
+        executive_findings.append({
+            "type": "overall",
+            "current": page_period_metrics["current_clicks"],
+            "previous": page_period_metrics["previous_clicks"],
+            "change": page_period_metrics["clicks_change"],
+            "change_pct": page_period_metrics["clicks_change_pct"],
+        })
+
+        # مهم‌ترین صفحه دارای رشد کلیک
+        if top_page_growth is not None:
+            executive_findings.append({
+                "type": "growth",
+                "page": top_page_growth["page"],
+                "change": top_page_growth["clicks_change"],
+                "current": top_page_growth["clicks_cur"],
+                "previous": top_page_growth["clicks_prev"],
+            })
+
+        # مهم‌ترین صفحه دارای افت کلیک
+        if top_page_decline is not None:
+            executive_findings.append({
+                "type": "decline",
+                "page": top_page_decline["page"],
+                "change": top_page_decline["clicks_change"],
+                "current": top_page_decline["clicks_cur"],
+                "previous": top_page_decline["clicks_prev"],
+            })
 
     # --- تولید پیشنهادها ---
     recommendations = []
@@ -274,6 +517,188 @@ def generate_html_report(out_dir,
             .site-header .brand {{ font-size: 1.5rem; font-weight: bold; color: #2c7be5; text-decoration: none; }}
             .site-header .links a {{ margin-right: 1rem; color: #555; text-decoration: none; font-size: 0.9rem; }}
             .site-header .links a:hover {{ color: #2c7be5; }}
+
+            /* بخش عملکرد صفحات */
+            .page-kpi-grid {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+                gap: 1rem;
+                margin: 1.5rem 0;
+            }}
+
+            .page-kpi {{
+                background: white;
+                padding: 1rem;
+                border-radius: 8px;
+                border: 1px solid #e5e7eb;
+            }}
+
+            .page-kpi .value {{
+                font-size: 1.6rem;
+                font-weight: bold;
+                color: #1d4ed8;
+            }}
+
+            .page-kpi .label {{
+                color: #666;
+                font-size: 0.9rem;
+            }}
+
+            .page-chart-grid {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+                gap: 1.2rem;
+                margin: 1.5rem 0;
+            }}
+
+            .page-chart {{
+                background: white;
+                padding: 1.2rem;
+                border: 1px solid #e5e7eb;
+                border-radius: 8px;
+                min-width: 0;
+            }}
+
+            .page-chart h3 {{
+                margin-top: 0;
+                color: #333;
+            }}
+
+            .bar-row {{
+                display: grid;
+                grid-template-columns: minmax(90px, 1fr) 2fr auto;
+                gap: 0.6rem;
+                align-items: center;
+                margin: 0.8rem 0;
+                font-size: 0.85rem;
+            }}
+
+            .bar-track {{
+                background: #edf0f5;
+                height: 13px;
+                border-radius: 10px;
+                overflow: hidden;
+            }}
+
+            .bar-fill {{
+                height: 100%;
+                border-radius: 10px;
+                background: #2563EB;
+            }}
+
+            .bar-fill.positive {{
+                background: #16A34A;
+            }}
+
+            .bar-fill.negative {{
+                background: #E05252;
+            }}
+
+            .chart-note {{
+                color: #666;
+                font-size: 0.85rem;
+                margin-top: 1rem;
+            }}
+
+            .donut-layout {{
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex-wrap: wrap;
+                gap: 1.5rem;
+            }}
+
+            .donut-chart {{
+                width: 170px;
+                height: 170px;
+                border-radius: 50%;
+                flex-shrink: 0;
+            }}
+
+            .donut-legend {{
+                font-size: 0.9rem;
+            }}
+
+            .legend-item {{
+                margin: 0.5rem 0;
+            }}
+
+            .legend-color {{
+                display: inline-block;
+                width: 11px;
+                height: 11px;
+                border-radius: 3px;
+                margin-left: 6px;
+            }}
+
+            @media (max-width: 600px) {{
+                .content {{
+                    padding: 1rem;
+                }}
+
+                .bar-row {{
+                    grid-template-columns: 90px 1fr auto;
+                    font-size: 0.78rem;
+                }}
+
+                .site-header {{
+                    flex-wrap: wrap;
+                    gap: 0.5rem;
+                }}
+            }}
+
+            @media print {{
+                body {{
+                    background: white;
+                }}
+
+                .page-chart, .page-kpi {{
+                    break-inside: avoid;
+                    box-shadow: none;
+                }}
+
+                .site-header {{
+                    box-shadow: none;
+                }}
+            }}
+
+            .change-track {{
+                display: flex;
+                direction: ltr;
+                height: 14px;
+                background: #edf0f5;
+                border-radius: 8px;
+                overflow: hidden;
+            }}
+
+            .change-half {{
+                width: 50%;
+                display: flex;
+                align-items: stretch;
+            }}
+
+            .change-negative {{
+                justify-content: flex-end;
+                border-right: 1px solid #999;
+            }}
+
+            .change-positive {{
+                justify-content: flex-start;
+                border-left: 1px solid #999;
+            }}
+
+            .change-bar {{
+                height: 100%;
+                border-radius: 3px;
+            }}
+
+            .change-bar.positive {{
+                background: #16A34A;
+            }}
+
+            .change-bar.negative {{
+                background: #E05252;
+            }}
         </style>
     </head>
     <body>
@@ -290,6 +715,207 @@ def generate_html_report(out_dir,
             <h1>{title}</h1>
             <p>تاریخ تولید: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M')}</p>
     """
+    # --- خلاصه مدیریتی ---
+    html += """
+    <h2>خلاصه مدیریتی</h2>
+    <p class="chart-note">
+        ارزیابی عملکرد کلی بر اساس داده‌های Page در Search Console API انجام شده است.
+        رشد یا افت صفحات منفرد فقط برای صفحاتی گزارش می‌شود که داده قابل مقایسه در هر دو دوره دارند.
+    </p>
+    """
+
+    if page_period_metrics is not None and page_summary_consistent:
+
+        current_clicks = page_period_metrics["current_clicks"]
+        previous_clicks = page_period_metrics["previous_clicks"]
+        clicks_change = page_period_metrics["clicks_change"]
+        clicks_pct = page_period_metrics["clicks_change_pct"]
+
+        current_impressions = page_period_metrics["current_impressions"]
+        previous_impressions = page_period_metrics["previous_impressions"]
+        impressions_change = page_period_metrics["impressions_change"]
+        impressions_pct = page_period_metrics["impressions_change_pct"]
+
+        clicks_pct_text = (
+            f"{clicks_pct:+.1f}%"
+            if clicks_pct is not None
+            else "قابل محاسبه نیست"
+        )
+
+        impressions_pct_text = (
+            f"{impressions_pct:+.1f}%"
+            if impressions_pct is not None
+            else "قابل محاسبه نیست"
+        )
+
+        html += f"""
+        <div class="page-kpi-grid">
+            <div class="page-kpi">
+                <strong>کلیک صفحات در دوره جاری</strong>
+                <span>{current_clicks:,.0f}</span>
+                <small>
+                    دوره قبل: {previous_clicks:,.0f}
+                    | تغییر: {clicks_change:+,.0f} ({clicks_pct_text})
+                </small>
+            </div>
+
+            <div class="page-kpi">
+                <strong>نمایش صفحات در دوره جاری</strong>
+                <span>{current_impressions:,.0f}</span>
+                <small>
+                    دوره قبل: {previous_impressions:,.0f}
+                    | تغییر: {impressions_change:+,.0f} ({impressions_pct_text})
+                </small>
+            </div>
+        </div>
+        """
+
+        html += "<div class='recommendations'>"
+        html += "<h3>مهم‌ترین تغییرات</h3><ul>"
+
+        if top_page_growth is not None:
+            html += f"""
+            <li>
+                <strong>بیشترین رشد کلیک:</strong>
+                صفحه {render_page_link(str(top_page_growth['page']))}
+                با افزایش {top_page_growth['clicks_change']:+,.0f} کلیک.
+            </li>
+            """
+
+        if top_page_decline is not None:
+            html += f"""
+            <li>
+                <strong>بیشترین افت کلیک:</strong>
+                صفحه {render_page_link(str(top_page_decline['page']))}
+                با کاهش {top_page_decline['clicks_change']:,.0f} کلیک.
+            </li>
+            """
+
+        if top_page_growth is None and top_page_decline is None:
+            html += """
+            <li>
+                در صفحات دارای داده قابل مقایسه، رشد یا افت کلیک
+                مطابق معیارهای تحلیل شناسایی نشد.
+            </li>
+            """
+
+        html += "</ul></div>"
+
+        # برداشت مدیریتی پویا
+        html += """
+        <div class="page-chart">
+            <h3>برداشت مدیریتی</h3>
+        """
+
+        if page_period_metrics is None or not page_summary_consistent:
+            html += """
+            <p>
+                به دلیل نبود داده کافی یا ناسازگاری داده‌ها،
+                امکان ارائه برداشت قابل اتکا از تغییرات کلی صفحات وجود ندارد.
+            </p>
+            """
+
+        else:
+            total_change = page_period_metrics["clicks_change"]
+
+            if total_change > 0:
+                html += f"""
+                <p>
+                    مجموع کلیک صفحات نسبت به دوره قبل
+                    {total_change:,.0f} کلیک افزایش یافته است.
+                </p>
+                """
+
+                if growth_concentration is not None:
+                    concentration_text = f"{growth_concentration:.1f}%"
+
+                    html += f"""
+                    <p>
+                        صفحه
+                        {render_page_link(str(top_page_growth['page']))}
+                        به‌تنهایی معادل {concentration_text}
+                        از رشد خالص کلیک صفحات را ایجاد کرده است.
+                    </p>
+                    """
+
+                    if growth_concentration == 100:
+                        html += """
+                        <p>
+                            افزایش کلیک این صفحه دقیقاً برابر با رشد خالص کل صفحات است.
+                            تغییرات سایر صفحات در مجموع اثر خالصی بر میزان رشد نداشته‌اند.
+                        </p>
+                        """
+
+                    elif growth_concentration > 100:
+                        html += """
+                        <p>
+                            افزایش کلیک این صفحه از رشد خالص کل صفحات بیشتر بوده است؛
+                            بنابراین افت کلیک در برخی صفحات دیگر بخشی از این افزایش را خنثی کرده است.
+                        </p>
+                        """
+
+            elif total_change < 0:
+                html += f"""
+                <p>
+                    مجموع کلیک صفحات نسبت به دوره قبل
+                    {abs(total_change):,.0f} کلیک کاهش یافته است.
+                </p>
+                """
+
+                if decline_concentration is not None:
+                    html += f"""
+                    <p>
+                        صفحه
+                        {render_page_link(str(top_page_decline['page']))}
+                        به‌تنهایی معادل {decline_concentration:.1f}%
+                        از افت خالص کلیک صفحات را به خود اختصاص داده است.
+                    </p>
+                    """
+
+                if decline_concentration == 100:
+                    html += """
+                    <p>
+                        میزان افت این صفحه دقیقاً برابر با افت خالص کل صفحات است.
+                        تغییرات سایر صفحات در مجموع اثر خالصی بر میزان افت نداشته‌اند.
+                    </p>
+                    """
+
+                elif decline_concentration is not None and decline_concentration > 100:
+                    html += """
+                    <p>
+                        افت این صفحه از افت خالص کل صفحات بیشتر بوده است؛
+                        بنابراین رشد برخی صفحات دیگر بخشی از این افت را جبران کرده است.
+                    </p>
+                    """
+
+            else:
+                html += """
+                <p>
+                    مجموع کلیک صفحات نسبت به دوره قبل تغییری نداشته است.
+                </p>
+                """
+
+            if top_page_decline is not None:
+                html += f"""
+                <p>
+                    بیشترین افت کلیک مربوط به صفحه
+                    {render_page_link(str(top_page_decline['page']))}
+                    با {abs(top_page_decline['clicks_change']):,.0f}
+                    کلیک کاهش است.
+                </p>
+                """
+
+        html += "</div>"
+
+
+    else:
+        html += """
+        <p>
+            داده کافی یا سازگار برای محاسبه عملکرد کلی صفحات در دو دوره وجود ندارد.
+            بنابراین خلاصه تغییرات عملکرد کلی ارائه نمی‌شود.
+        </p>
+        """
+
 
     # بخش پیشنهادها
     html += "<h2>پیشنهادهای اجرایی (اولویت‌بندی شده)</h2>"
@@ -298,19 +924,229 @@ def generate_html_report(out_dir,
     else:
         html += "<p>داده کافی برای تولید پیشنهادهای مشخص وجود ندارد. لطفاً بازه زمانی بزرگ‌تری را تحلیل کنید.</p>"
 
+    # عملکرد صفحات
+    html += "<h2>عملکرد صفحات سایت</h2>"
+    html += """
+    <p class="chart-note">
+     آمار این بخش بر اساس داده‌های صفحات دریافت‌شده از Search Console API
+     محاسبه شده است و لزوماً معادل کل عملکرد ارگانیک سایت نیست.
+     مجموع داده‌های Page ممکن است با گزارش‌های Query و Query-Page تفاوت داشته باشد.
+    </p>
+    """
+
+    if page_metrics:
+        total_clicks = page_metrics["total_clicks"]
+        total_impressions = page_metrics["total_impressions"]
+        top_pages = page_metrics["top_pages"]
+
+        # کارت‌های شاخص
+        html += "<div class='page-kpi-grid'>"
+
+        kpis = [
+            ("کلیک صفحات", f"{total_clicks:,.0f}"),
+            ("نمایش صفحات", f"{total_impressions:,.0f}"),
+            ("تعداد صفحات دارای داده", f"{page_metrics['page_count']}"),
+            (
+                "سهم پربازدیدترین صفحه",
+                f"{page_metrics['top_page_share']:.1f}%"
+                if page_metrics["top_page_share"] is not None
+                else "نامشخص"
+            ),
+        ]
+
+        for label, value in kpis:
+            html += f"""
+            <div class="page-kpi">
+                <div class="value">{value}</div>
+                <div class="label">{label}</div>
+            </div>
+            """
+
+        html += "</div>"
+
+        # نمودار صفحات برتر
+        html += """
+        <div class="page-chart">
+            <h3>۵ صفحه برتر از نظر تعداد کلیک</h3>
+        """
+
+        max_clicks = top_pages["clicks"].max()
+
+        for _, row in top_pages.iterrows():
+            page_url = str(row["page"])
+            clicks = row["clicks"]
+
+            width = (
+                clicks / max_clicks * 100
+                if max_clicks > 0
+                else 0
+            )
+
+            html += f"""
+            <div class="bar-row">
+                <span title="{escape(page_url, quote=True)}">
+                    {render_page_link(str(row["page"]))}
+            </span>
+                <div class="bar-track">
+                    <div class="bar-fill" style="width:{width:.1f}%"></div>
+                </div>
+                <strong>{clicks:,.0f}</strong>
+            </div>
+            """
+
+        html += "</div>"
+
+        # نمودار تمرکز ترافیک
+        top_3_share = page_metrics["top_3_share"]
+
+        if top_3_share is not None:
+            html += f"""
+            <div class="page-chart">
+                <h3>تمرکز کلیک در سه صفحه برتر</h3>
+                <div class="donut-layout">
+                    <div class="donut-chart"
+                         style="background:conic-gradient(
+                            #8B5CF6 0 {top_3_share:.2f}%,
+                            #14B8A6 {top_3_share:.2f}% 100%
+                         )">
+                    </div>
+                    <div class="donut-legend">
+                        <div class="legend-item">
+                            <span class="legend-color"
+                                  style="background:#8B5CF6"></span>
+                            سه صفحه برتر: {top_3_share:.1f}٪
+                        </div>
+                        <div class="legend-item">
+                            <span class="legend-color"
+                                  style="background:#14B8A6"></span>
+                            سایر صفحات: {100 - top_3_share:.1f}٪
+                        </div>
+                    </div>
+                </div>
+                <p class="chart-note">
+                    مبنا: مجموع کلیک تمام صفحات دارای داده در دوره جاری.
+                </p>
+            </div>
+            """
+
+        # نمودار تغییرات کلیک صفحات
+        html += """
+        <div class="page-chart">
+            <h3>صفحات دارای رشد یا افت کلیک</h3>
+            <p class="chart-note">
+                مقایسه فقط برای صفحاتی انجام شده که در هر دو دوره داده دارند
+                و تغییر کلیک آن‌ها معیارهای تشخیص رشد یا افت را برآورده کرده است.
+            </p>
+        """
+
+        if not pages_comparison.empty:
+            chart_pages = pd.concat([
+                page_growth.head(5),
+                page_declines.head(5)
+            ])
+
+            if not chart_pages.empty:
+                max_change = chart_pages["clicks_change"].abs().max()
+
+                for _, row in chart_pages.iterrows():
+                    page_url = str(row["page"])
+                    change = float(row["clicks_change"])
+
+                    width = (
+                        abs(change) / max_change * 100
+                        if max_change > 0
+                        else 0
+                    )
+
+                    if change > 0:
+                        negative_width = 0
+                        positive_width = width
+                        change_label = f"+{change:,.0f}"
+                    else:
+                        negative_width = width
+                        positive_width = 0
+                        change_label = f"{change:,.0f}"
+
+                    html += f"""
+                    <div class="bar-row">
+                        <span title="{escape(page_url, quote=True)}">
+                            {render_page_link(page_url)}
+                        </span>
+                        <div class="change-track">
+                            <div class="change-half change-negative">
+                                <div class="change-bar negative"
+                                     style="width:{negative_width:.1f}%">
+                                </div>
+                            </div>
+                            <div class="change-half change-positive">
+                                <div class="change-bar positive"
+                                     style="width:{positive_width:.1f}%">
+                                </div>
+                            </div>
+                        </div>
+                        <strong>{change_label}</strong>
+                    </div>
+                    """
+
+            else:
+                html += """
+                <p>
+                    در صفحات دارای داده قابل مقایسه،
+                    موردی با شرایط لازم برای تشخیص رشد یا افت کلیک شناسایی نشد.
+                </p>
+                """
+
+            if not pages_without_previous_data.empty:
+                html += f"""
+                <p class="chart-note">
+                    برای {len(pages_without_previous_data)} صفحه،
+                    داده قابل مقایسه در هر دو دوره وجود ندارد؛
+                    بنابراین تغییرات آن‌ها قابل ارزیابی نیست.
+                </p>
+                """
+
+        else:
+            html += """
+            <p>
+                داده‌ای برای مقایسه عملکرد صفحات در دو دوره وجود ندارد.
+            </p>
+            """
+
+        html += "</div>"
+
+    else:
+        html += "<p>داده‌ای برای تحلیل عملکرد صفحات در دسترس نیست.</p>"
+
     # خلاصه کیفیت داده
     if not quality.empty:
         quality_summary = quality.copy()
 
-        # ستون‌هایی که وجود هر مقدار مثبت در آن‌ها نیازمند توجه است
+        # شاخص‌هایی که وجود مقدار مثبت در آن‌ها
+        # وضعیت کیفیت داده را به «نیازمند بررسی» تغییر می‌دهد
         issue_columns = [
-            col for col in quality.columns
-            if col not in [
-                "period",
-                "input_rows",
-                "output_rows",
+            col for col in [
+                "missing_dimension",
+                "missing_metrics",
+                "negative_metrics",
+                "clicks_over_impressions",
+                "zero_impressions",
+                "zero_position",
+                "negative_ctr",
+                "ctr_above_100_percent",
+                "infinite_metrics",
+                "missing_clicks",
+                "missing_impressions",
+                "missing_position",
+                "negative_clicks",
+                "negative_impressions",
+                "negative_position",
                 "excluded_rows",
+                "ctr_recomputed_rows",
+                "duplicate_dimension_rows",
+                "duplicate_raw_dimension_rows",
+                "normalization_collision_rows",
             ]
+            if col in quality.columns
         ]
 
         def get_quality_status(row):
@@ -335,7 +1171,11 @@ def generate_html_report(out_dir,
             "input_rows",
             "output_rows",
             "excluded_rows",
+            "normalization_collision_rows",
+            "ctr_recomputed_rows",
             "quality_status",
+            "duplicate_dimension_rows",
+            "duplicate_raw_dimension_rows",
         ]
 
         quality_summary = quality_summary[
@@ -357,6 +1197,92 @@ def generate_html_report(out_dir,
             classes="table"
         )
 
+
+    # تحلیل Queryهای متصل به چند Page
+    multi_page_queries = (
+        multi_page_queries
+        if multi_page_queries is not None
+        else pd.DataFrame()
+    )
+
+    multi_page_details = (
+        multi_page_details
+        if multi_page_details is not None
+        else pd.DataFrame()
+    )
+
+    if not multi_page_queries.empty:
+        html += "<h2>تحلیل عبارت‌های متصل به چند صفحه</h2>"
+
+        html += """
+        <p>
+            این بخش عبارت‌هایی را نشان می‌دهد که در داده‌های
+            Query-Page به بیش از یک صفحه متصل هستند.
+            وجود چند صفحه برای یک عبارت به‌تنهایی به معنای
+            هم‌نوع‌خواری کلمات کلیدی (Cannibalization) نیست
+            و نیازمند بررسی بیشتر است.
+        </p>
+        """
+
+        summary_display = multi_page_queries[
+            [
+                col for col in [
+                    "query",
+                    "page_count",
+                    "clicks",
+                    "impressions",
+                    "ctr",
+                    "position",
+                ]
+                if col in multi_page_queries.columns
+            ]
+        ].copy()
+
+        summary_display = summary_display.head(20)
+
+        html += "<h3>خلاصه عبارت‌های چندصفحه‌ای</h3>"
+        html += format_report_table(summary_display).to_html(
+            index=False,
+            classes="table"
+        )
+
+        # جزئیات صفحات مربوط به Queryهای نمایش‌داده‌شده
+        selected_queries = summary_display["query"].tolist()
+
+        details_display = multi_page_details[
+            multi_page_details["query"].isin(selected_queries)
+        ].copy()
+
+        details_display = details_display[
+            [
+                col for col in [
+                    "query",
+                    "page",
+                    "clicks",
+                    "impressions",
+                    "ctr",
+                    "position",
+                ]
+                if col in details_display.columns
+            ]
+        ]
+
+        html += "<h3>جزئیات عملکرد صفحات</h3>"
+        html += format_report_table(details_display).to_html(
+            index=False,
+            classes="table"
+        )
+
+        html += """
+        <p>
+            <strong>نکته:</strong>
+            مجموع کلیک و نمایش این بخش از ردیف‌های
+            Query-Page محاسبه شده است و الزاماً با آمار
+            تجمیعی Query در گزارش اصلی Search Console برابر نیست.
+            برای تشخیص علت حضور چند صفحه، بررسی دستی نتایج جستجو
+            و محتوای صفحات ضروری است.
+        </p>
+        """
 
     # فرصت‌های CTR
     if not low_ctr.empty:

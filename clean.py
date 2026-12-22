@@ -15,8 +15,9 @@ def clean(df, dimension="query"):
         raise ValueError(f"{dimension} is not in df columns")
 
     # حفظ متن اصلی
-    if dimension in ("query", "page"):
-        df[dimension + "_raw"] = df[dimension]
+    for col in ("query", "page"):
+        if col in df.columns and col + "_raw" not in df.columns:
+            df[col + "_raw"] = df[col]
 
     # استانداردسازی متن
     if dimension == "query":
@@ -51,12 +52,47 @@ def clean(df, dimension="query"):
         if col in df.columns
     ]
 
+        # ساخت کلیدهای خام برای تشخیص تکرار واقعی
+    raw_dimension_keys = [
+        (
+            "query_raw" if col == "query" and "query_raw" in df.columns
+            else "page_raw" if col == "page" and "page_raw" in df.columns
+            else col
+        )
+        for col in dimension_keys
+    ]
+
+    # تعداد ردیف‌های تکراری بر اساس کلیدهای خام
+    duplicate_raw_rows = int(
+        df.duplicated(raw_dimension_keys).sum()
+    )
+
+    # تشخیص برخوردهای ناشی از نرمال‌سازی
+    raw_keys = pd.Series(
+        list(df[raw_dimension_keys].itertuples(index=False, name=None)),
+        index=df.index
+    )
+
+    temp = df[dimension_keys].copy()
+    temp["_raw_key"] = raw_keys
+
+    raw_variants = (
+        temp.groupby(dimension_keys, dropna=False)["_raw_key"]
+        .transform("nunique")
+    )
+
+    normalization_collision_rows = int(
+        (raw_variants > 1).sum()
+    )
+
     quality = {
         "input_rows": len(df),
 
         "duplicate_dimension_rows": int(
             df.duplicated(dimension_keys).sum()
         ),
+        "duplicate_raw_dimension_rows": duplicate_raw_rows,
+        "normalization_collision_rows": normalization_collision_rows,
 
         "missing_dimension": int(dimension_missing.sum()),
 

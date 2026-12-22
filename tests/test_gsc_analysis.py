@@ -7,7 +7,10 @@ from low_ctr import low_ctr
 from near_page_one import near_page_one
 from aggregate import aggregate
 from compare_periods import compare_periods
+from query_page_performance import query_page_performance
 from classify_intent_details import classify_intent_details
+from query_page_analysis import analyze_query_pages
+
 
 class GSCAnalysisTests(unittest.TestCase):
     def test_normalize_fa(self):
@@ -69,6 +72,38 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertTrue(result_empty.empty)
         self.assertIn("ctr", result_empty.columns)
 
+    def test_query_page_performance(self):
+        df = pd.DataFrame({
+            "query": ["دکتر هاشمی", "دکتر هاشمی", "ef قلب چیست"],
+            "query_raw": ["دكتر هاشمي", "دکتر هاشمی", "ef قلب چیست"],
+            "page": ["/", "/", "/ef/"],
+            "clicks": [0, 5, 1],
+            "impressions": [1, 52, 10],
+            "ctr": [0.0, 5 / 52, 0.1],
+            "position": [10.0, 4.134615, 5.0],
+        })
+
+        result = query_page_performance(df)
+
+        # تمام ردیف‌ها باید حفظ شوند.
+        self.assertEqual(len(result), 3)
+
+        # query_raw باید در خروجی باقی بماند.
+        self.assertIn("query_raw", result.columns)
+
+        # عبارت‌های خام متفاوت نباید از بین بروند.
+        raw_queries = result["query_raw"].tolist()
+        self.assertIn("دكتر هاشمي", raw_queries)
+        self.assertIn("دکتر هاشمی", raw_queries)
+
+        # مقادیر کلیک و نمایش باید بدون تغییر باقی بمانند.
+        self.assertEqual(result["clicks"].sum(), 6)
+        self.assertEqual(result["impressions"].sum(), 63)
+
+        # ترتیب کلیک‌ها در هر Query باید نزولی باشد.
+        doctor_rows = result[result["query"] == "دکتر هاشمی"]
+        self.assertEqual(doctor_rows["clicks"].tolist(), [5, 0])
+
     def test_compare_periods(self):
         cur = pd.DataFrame({
             "query": ["a", "b", "d"],
@@ -98,6 +133,96 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertFalse(result.loc["d", "observed_both_periods"])
         self.assertEqual(result.loc["d", "clicks_change"], 3)
         self.assertTrue(pd.isna(result.loc["d", "position_change"]))
+
+    def test_compare_periods_normalization_collision(self):
+        cur_raw = pd.DataFrame({
+            "query": ["دكتر هاشمي", "دکتر هاشمی"],
+            "clicks": [0, 5],
+            "impressions": [1, 52],
+            "ctr": [0, 5 / 52],
+            "position": [10, 4.134615],
+        })
+
+        prev_raw = pd.DataFrame({
+            "query": ["دکتر هاشمی"],
+            "clicks": [3],
+            "impressions": [40],
+            "ctr": [3 / 40],
+            "position": [6],
+        })
+
+        cur = clean(cur_raw)
+        prev = clean(prev_raw)
+
+        result = compare_periods(cur, prev)
+
+        self.assertEqual(len(result), 1)
+
+        row = result.iloc[0]
+
+        self.assertEqual(row["query"], "دکتر هاشمی")
+
+        # تجمیع دوره جاری
+        self.assertEqual(row["clicks_cur"], 5)
+        self.assertEqual(row["impressions_cur"], 53)
+
+        # CTR باید از مجموع کلیک و نمایش محاسبه شود.
+        self.assertAlmostEqual(row["ctr_cur"], 5 / 53)
+
+        # Position باید میانگین وزنی باشد.
+        expected_position = (
+            (10 * 1) + (4.134615 * 52)
+        ) / 53
+
+        self.assertAlmostEqual(
+            row["position_cur"],
+            expected_position
+        )
+
+        # مقایسه با دوره قبلی
+        self.assertEqual(row["clicks_prev"], 3)
+        self.assertEqual(row["impressions_prev"], 40)
+        self.assertEqual(row["clicks_change"], 2)
+        self.assertEqual(row["impressions_change"], 13)
+
+        self.assertTrue(row["observed_both_periods"])
+
+    def test_compare_periods_normalization_collision_(self):
+        cur = pd.DataFrame({
+            "query": ["دكتر هاشمي", "دکتر هاشمی"],
+            "clicks": [1, 2],
+            "impressions": [10, 20],
+            "ctr": [0.1, 0.1],
+            "position": [10, 5],
+        })
+
+        prev = pd.DataFrame({
+            "query": ["دكتر هاشمي", "دکتر هاشمی"],
+            "clicks": [1, 1],
+            "impressions": [10, 10],
+            "ctr": [0.1, 0.1],
+            "position": [10, 8],
+        })
+
+        cur = clean(cur, "query")
+        prev = clean(prev, "query")
+
+        result = compare_periods(cur, prev)
+
+        self.assertEqual(len(result), 1)
+
+        row = result.iloc[0]
+
+        self.assertEqual(row["query"], "دکتر هاشمی")
+        self.assertEqual(row["clicks_cur"], 3)
+        self.assertEqual(row["clicks_prev"], 2)
+        self.assertEqual(row["impressions_cur"], 30)
+        self.assertEqual(row["impressions_prev"], 20)
+
+        self.assertAlmostEqual(row["position_cur"], (10 * 10 + 5 * 20) / 30)
+        self.assertAlmostEqual(row["position_prev"], (10 * 10 + 8 * 10) / 20)
+
+        self.assertTrue(row["observed_both_periods"])
 
     def test_classify_intent(self):
         self.assertEqual(classify_intent_details("رزرو نوبت دکتر متخصص")["intent"], "تراکنشی")
@@ -427,6 +552,161 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertEqual(result["excluded_rows"], 3)
         self.assertEqual(result["output_rows"], 1)
         self.assertNotIn("A", cleaned["query"].values)
+
+    def test_same_query_with_multiple_pages_is_preserved(self):
+        df = pd.DataFrame([
+            {
+                "query": "علائم دیابت",
+                "query_raw": "علائم دیابت",
+                "page": "/articles/diabetes-symptoms/",
+                "clicks": 8,
+                "impressions": 896,
+                "ctr": 8 / 896,
+                "position": 5.2,
+            },
+            {
+                "query": "علائم دیابت",
+                "query_raw": "علائم دیابت",
+                "page": "/articles/diabetes-general/",
+                "clicks": 2,
+                "impressions": 40,
+                "ctr": 2 / 40,
+                "position": 12.0,
+            },
+        ])
+
+        result = query_page_performance(df)
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result["query"].nunique(), 1)
+        self.assertEqual(result["page"].nunique(), 2)
+
+        expected_pages = {
+            "/articles/diabetes-symptoms/",
+            "/articles/diabetes-general/",
+        }
+        self.assertEqual(set(result["page"]), expected_pages)
+
+        self.assertEqual(result["clicks"].sum(), 10)
+        self.assertEqual(result["impressions"].sum(), 936)
+
+    def test_duplicate_query_page_dimensions_are_detected(self):
+        df = pd.DataFrame([
+            {
+                "query": "علائم دیابت",
+                "page": "/articles/diabetes-symptoms/",
+                "clicks": 8,
+                "impressions": 896,
+                "ctr": 8 / 896,
+                "position": 5.2,
+            },
+            {
+                "query": "علائم دیابت",
+                "page": "/articles/diabetes-symptoms/",
+                "clicks": 2,
+                "impressions": 40,
+                "ctr": 2 / 40,
+                "position": 12.0,
+            },
+        ])
+
+        result = clean(df, "query")
+        quality = result.attrs["quality"]
+
+        self.assertEqual(quality["duplicate_dimension_rows"], 1)
+        self.assertEqual(quality["duplicate_raw_dimension_rows"], 1)
+        self.assertEqual(quality["normalization_collision_rows"], 0)
+        self.assertEqual(len(result), 2)
+
+    def test_duplicate_and_normalization_collision_together(self):
+        df = pd.DataFrame({
+            "query": [
+                "دكتر هاشمي",
+                "دکتر هاشمی",
+                "دکتر هاشمی",
+            ],
+            "page": ["/", "/", "/"],
+            "clicks": [1, 2, 3],
+            "impressions": [10, 20, 30],
+            "ctr": [0.1, 0.1, 0.1],
+            "position": [5, 6, 7],
+        })
+
+        result = clean(df, "query")
+        quality = result.attrs["quality"]
+
+        self.assertEqual(quality["duplicate_dimension_rows"], 2)
+        self.assertEqual(quality["duplicate_raw_dimension_rows"], 1)
+        self.assertEqual(quality["normalization_collision_rows"], 3)
+
+        # هیچ ردیفی نباید حذف شود.
+        self.assertEqual(len(result), 3)
+
+
+class TestQueryPageAnalysis(unittest.TestCase):
+
+    def test_identifies_queries_with_multiple_pages(self):
+        df = pd.DataFrame([
+            {
+                "query": "علائم دیابت",
+                "page": "/diabetes-symptoms/",
+                "clicks": 8,
+                "impressions": 896,
+                "ctr": 8 / 896,
+                "position": 14,
+            },
+            {
+                "query": "علائم دیابت",
+                "page": "/diabetes-general/",
+                "clicks": 2,
+                "impressions": 40,
+                "ctr": 2 / 40,
+                "position": 12,
+            },
+            {
+                "query": "درمان دیابت",
+                "page": "/diabetes-treatment/",
+                "clicks": 5,
+                "impressions": 100,
+                "ctr": 0.05,
+                "position": 6,
+            },
+        ])
+
+        summary, details = analyze_query_pages(df)
+
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary.iloc[0]["query"], "علائم دیابت")
+        self.assertEqual(summary.iloc[0]["page_count"], 2)
+        self.assertEqual(len(details), 2)
+
+    def test_calculates_weighted_position(self):
+        df = pd.DataFrame([
+            {
+                "query": "علائم دیابت",
+                "page": "/page-1/",
+                "clicks": 8,
+                "impressions": 900,
+                "ctr": 8 / 900,
+                "position": 10,
+            },
+            {
+                "query": "علائم دیابت",
+                "page": "/page-2/",
+                "clicks": 2,
+                "impressions": 100,
+                "ctr": 2 / 100,
+                "position": 20,
+            },
+        ])
+
+        summary, _ = analyze_query_pages(df)
+
+        self.assertAlmostEqual(
+            summary.iloc[0]["position"],
+            11.0
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
