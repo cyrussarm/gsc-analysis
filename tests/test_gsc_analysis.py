@@ -3,7 +3,7 @@ from load_csv import normalize_fa
 import pandas as pd
 import numpy as np
 from clean import clean
-from low_ctr import low_ctr
+from low_ctr import LOW_CONFIDENCE, PEER_CONFIDENCE, low_ctr
 from near_page_one import near_page_one
 from aggregate import aggregate
 from compare_periods import compare_periods
@@ -289,6 +289,47 @@ class GSCAnalysisTests(unittest.TestCase):
                 self.assertEqual(result["intent_signals"], "")
                 self.assertEqual(result["intent_rule_strength"], "بدون نشانه")
                 self.assertTrue(result["intent_manual_review"])
+
+    def test_low_ctr_by_position(self):
+        raw = pd.DataFrame({
+            "query": ["low", "p1", "p2", "p3", "deep", "d1", "d2", "d3", "alone"],
+            "clicks": [10, 100, 110, 90, 10, 10, 11, 9, 1],
+            "impressions": [1000] * 9,
+            "position": [3, 3, 3, 3, 15, 15, 15, 15, 7],
+        })
+        result = low_ctr(raw, method="position")
+
+        # CTR یک درصدی در رتبه ۳ پایین است، اما در رتبه ۱۵ عادی است.
+        # alone هم‌رتبه ندارد و با سقف ثابت سنجیده می‌شود.
+        self.assertEqual(result["query"].tolist(), ["low", "alone"])
+        self.assertEqual(
+            result["confidence"].tolist(), [PEER_CONFIDENCE, LOW_CONFIDENCE]
+        )
+        self.assertAlmostEqual(result.iloc[1]["expected_ctr"], 0.02)
+        self.assertAlmostEqual(result.iloc[0]["expected_ctr"], 0.10)
+        self.assertAlmostEqual(result.iloc[0]["potential_click_gap"], 90)
+        self.assertEqual(result.attrs["fallback"], 1)
+
+    def test_low_ctr_by_position_needs_peers_and_gap(self):
+        raw = pd.DataFrame({
+            "query": ["a", "b", "c"],
+            "clicks": [1, 100, 100],
+            "impressions": [1000, 1000, 1000],
+            "position": [3, 3, 3],
+        })
+        # با دو هم‌رتبه، سقف ثابت به کار می‌رود
+        fallback = low_ctr(raw, method="position")
+        self.assertEqual(fallback["query"].tolist(), ["a"])
+        self.assertEqual(fallback.iloc[0]["confidence"], LOW_CONFIDENCE)
+        self.assertTrue(low_ctr(raw, method="position", max_ctr=0.0005).empty)
+        self.assertEqual(len(low_ctr(raw, method="position", min_cohort=2)), 1)
+        self.assertTrue(
+            low_ctr(raw, method="position", min_cohort=2, min_gap=500).empty
+        )
+
+    def test_low_ctr_unknown_method(self):
+        with self.assertRaises(ValueError):
+            low_ctr(pd.DataFrame(), method="other")
 
     def test_low_ctr(self):
         raw = pd.DataFrame({

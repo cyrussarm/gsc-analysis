@@ -17,3 +17,5 @@ __pycache__/
 venv/
 .env
 
+python-gsc-analysis-tool.md
+

@@ -32,7 +32,10 @@ parser.add_argument("--lag-days", type=int, default=3)
 parser.add_argument("--end-date")
 parser.add_argument("--all-reports", action="store_true")
 parser.add_argument("--out", default="output")
-parser.add_argument("--min-cohort", type=int, default=3)
+parser.add_argument("--min-cohort", type=int, default=3, help="حداقل تعداد عبارت هم‌رتبه برای محاسبه CTR مورد انتظار")
+parser.add_argument("--ctr-method", choices=["position", "fixed"], default="position", help="روش تشخیص CTR پایین")
+parser.add_argument("--ctr-ratio", type=float, default=0.7, help="CTR کمتر از این نسبتِ مقدار مورد انتظار، پایین است")
+parser.add_argument("--min-gap", type=float, default=3.0, help="حداقل فاصله کلیک در روش position")
 parser.add_argument("--page-csv", help="مسیر فایل Pages.csv از GSC")
 parser.add_argument("--device-csv", help="مسیر فایل Devices.csv از GSC")
 args = parser.parse_args()
@@ -303,13 +306,22 @@ near_page_one_settings = {
 }
 # تحلیل‌ها
 q = aggregate(cur, "query")
+low_ctr_result = low_ctr(
+    cur, min_impr=args.min_impr, max_ctr=args.max_ctr, method=args.ctr_method,
+    min_cohort=args.min_cohort, ratio=args.ctr_ratio, min_gap=args.min_gap,
+)
 results = {
-    "low_ctr_opportunities": low_ctr(cur, min_impr=args.min_impr, max_ctr=args.max_ctr),
+    "low_ctr_opportunities": low_ctr_result,
     "near_page_one": near_page_one(cur, **near_page_one_settings),
 }
 report_metadata = {
     "min_impr": args.min_impr,
     "max_ctr": args.max_ctr,
+    "ctr_method": args.ctr_method,
+    "ctr_ratio": args.ctr_ratio,
+    "min_gap": args.min_gap,
+    "min_cohort": args.min_cohort,
+    "ctr_fallback": low_ctr_result.attrs.get("fallback", 0),
     "compare_settings": compare_settings,
     "near_page_one_settings": near_page_one_settings,
 }
@@ -464,11 +476,13 @@ for name, frame in results.items():
 
 # نمودارها
 plot_ctr_vs_position(q, out / "ctr_vs_position.png")
-plot_barh(results["low_ctr_opportunities"], "query", "potential_click_gap", f"شکاف بالقوه کلیک تا CTR هدف ({args.max_ctr * 100:g}٪)", out / "low_ctr_top.png")
+plot_barh(results["low_ctr_opportunities"], "query", "potential_click_gap", ("شکاف کلیک تا CTR مورد انتظار" if args.ctr_method == "position" else f"شکاف بالقوه کلیک تا CTR هدف ({args.max_ctr * 100:g}٪)"), out / "low_ctr_top.png")
 plot_barh(results["near_page_one"], "query", "impressions", "عبارت‌های رتبه ۸ تا ۲۰", out / "near_page_one_top.png")
 plot_intent(q, out / "intent.png")
 
 # خلاصه
+if args.ctr_method == "position":
+    print(f"سنجیده‌شده با سقف ثابت (هم‌رتبه کافی نیست، کم‌اطمینان): {low_ctr_result.attrs.get('fallback', 0)}")
 print(f"عبارت‌ها: {len(q)} | کلیک: {int(q.clicks.sum())} | نمایش: {int(q.impressions.sum())}")
 print(f"خروجی در {out.resolve()} ذخیره شد.")
 generate_html_report(

@@ -1,7 +1,10 @@
+import base64
+import re
 from pathlib import Path
 import pandas as pd
 from html import escape
 from page_titles import get_page_title
+from low_ctr import LOW_CONFIDENCE
 
 COLUMN_LABELS = {
     # ابعاد داده
@@ -19,6 +22,7 @@ COLUMN_LABELS = {
 
     # فرصت CTR
     "potential_click_gap": "ظرفیت نظری افزایش کلیک",
+    "expected_ctr": "CTR مورد انتظار",
 
     # دسته‌بندی رتبه
     "pos_bucket": "دسته‌بندی رتبه",
@@ -101,6 +105,9 @@ COLUMN_LABELS = {
     "duplicate_raw_dimension_rows": "ردیف‌های دارای ابعاد خام تکراری",
     "duplicate_dimension_rows": "ردیف‌های دارای ابعاد نرمال‌شده تکراری",
 
+    "page_count": "تعداد صفحه",
+    "confidence": "مبنای مقایسه",
+
 
 }
 
@@ -111,7 +118,7 @@ def format_report_table(df):
     df = df.copy()
 
     for col in df.columns:
-        if col in ["ctr", "ctr_cur", "ctr_prev"]:
+        if col in ["ctr", "ctr_cur", "ctr_prev", "expected_ctr"]:
             df[col] = df[col].apply(
                 lambda x: f"{x * 100:.2f}٪" if pd.notna(x) else "—"
             )
@@ -144,6 +151,12 @@ def format_report_table(df):
             df[col] = df[col].apply(lambda x: f"\u200e{x:,.0f}" if pd.notna(x) else "—")
 
     return translate_columns(df)
+
+def ltr_dates(text):
+    """تاریخ‌های YYYY-MM-DD را در متن راست‌به‌چپ وارونه نمایش نمی‌دهد."""
+    return re.sub(
+        r"\d{4}-\d{2}-\d{2}", r'<bdi dir="ltr">\g<0></bdi>', escape(str(text))
+    )
 
 def render_page_link(url):
     title = get_page_title(url) or url
@@ -417,9 +430,14 @@ def generate_html_report(out_dir,
             f"عبارت «{escape(str(top_ctr['query']))}» با "
             f"{int(top_ctr['impressions'])} نمایش و CTR برابر با "
             f"{top_ctr['ctr']*100:.1f}٪، یکی از فرصت‌های قابل بررسی است. "
-            f"با فرض CTR هدف {max_ctr * 100:.1f}٪، ظرفیت نظری افزایش کلیک حدود "
+            f"با فرض CTR هدف {top_ctr.get('expected_ctr', max_ctr) * 100:.1f}٪، ظرفیت نظری افزایش کلیک حدود "
             f"{top_ctr['potential_click_gap']:.1f} کلیک برآورد می‌شود. "
-            f"این مقدار پیش‌بینی قطعی نیست و به رتبه و ویژگی‌های صفحه نتایج جستجو وابسته است.</li>"
+            f"این مقدار پیش‌بینی قطعی نیست و به رتبه و ویژگی‌های صفحه نتایج جستجو وابسته است."
+            + (
+                " این مورد کم‌اطمینان است: عبارت هم‌رتبه کافی وجود نداشت و با سقف ثابت سنجیده شد."
+                if top_ctr.get("confidence") == LOW_CONFIDENCE else ""
+            )
+            + "</li>"
             )
 
         if len(low_ctr) > 1:
@@ -518,6 +536,8 @@ def generate_html_report(out_dir,
             .site-header .links a {{ margin-right: 1rem; color: #555; text-decoration: none; font-size: 0.9rem; }}
             .site-header .links a:hover {{ color: #2c7be5; }}
 
+            .period {{ color: #555; }}
+
             /* بخش عملکرد صفحات */
             .page-kpi-grid {{
                 display: grid;
@@ -542,6 +562,24 @@ def generate_html_report(out_dir,
             .page-kpi .label {{
                 color: #666;
                 font-size: 0.9rem;
+            }}
+
+            .page-kpi strong,
+            .page-kpi span,
+            .page-kpi small {{
+                display: block;
+            }}
+
+            .page-kpi span {{
+                font-size: 1.6rem;
+                font-weight: bold;
+                color: #1d4ed8;
+                margin: 0.3rem 0;
+            }}
+
+            .page-kpi small {{
+                color: #666;
+                font-size: 0.85rem;
             }}
 
             .page-chart-grid {{
@@ -713,8 +751,13 @@ def generate_html_report(out_dir,
 
         <div class="content">
             <h1>{title}</h1>
-            <p>تاریخ تولید: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M')}</p>
+            <p>تاریخ تولید: <bdi dir="ltr">{pd.Timestamp.now().strftime('%Y-%m-%d %H:%M')}</bdi></p>
     """
+    if "current_period" in metadata:
+        html += (
+            f'<p class="period"><strong>بازه جاری:</strong> {ltr_dates(current_period)}<br>'
+            f"<strong>بازه قبلی:</strong> {ltr_dates(previous_period)}</p>"
+        )
     # --- خلاصه مدیریتی ---
     html += """
     <h2>خلاصه مدیریتی</h2>
@@ -787,7 +830,7 @@ def generate_html_report(out_dir,
             <li>
                 <strong>بیشترین افت کلیک:</strong>
                 صفحه {render_page_link(str(top_page_decline['page']))}
-                با کاهش {top_page_decline['clicks_change']:,.0f} کلیک.
+                با کاهش {abs(top_page_decline['clicks_change']):,.0f} کلیک.
             </li>
             """
 
@@ -826,7 +869,19 @@ def generate_html_report(out_dir,
                 </p>
                 """
 
-                if growth_concentration is not None:
+                if growth_concentration is not None and growth_concentration > 100:
+                    top_change = top_page_growth["clicks_change"]
+                    html += f"""
+                    <p>
+                        صفحه
+                        {render_page_link(str(top_page_growth['page']))}
+                        به‌تنهایی {top_change:,.0f} کلیک رشد داشته است؛
+                        سایر صفحات در مجموع {top_change - total_change:,.0f} کلیک افت داشته‌اند
+                        و رشد خالص {total_change:,.0f} کلیک شده است.
+                    </p>
+                    """
+
+                elif growth_concentration is not None:
                     concentration_text = f"{growth_concentration:.1f}%"
 
                     html += f"""
@@ -846,14 +901,6 @@ def generate_html_report(out_dir,
                         </p>
                         """
 
-                    elif growth_concentration > 100:
-                        html += """
-                        <p>
-                            افزایش کلیک این صفحه از رشد خالص کل صفحات بیشتر بوده است؛
-                            بنابراین افت کلیک در برخی صفحات دیگر بخشی از این افزایش را خنثی کرده است.
-                        </p>
-                        """
-
             elif total_change < 0:
                 html += f"""
                 <p>
@@ -862,7 +909,19 @@ def generate_html_report(out_dir,
                 </p>
                 """
 
-                if decline_concentration is not None:
+                if decline_concentration is not None and decline_concentration > 100:
+                    top_drop = abs(top_page_decline["clicks_change"])
+                    html += f"""
+                    <p>
+                        صفحه
+                        {render_page_link(str(top_page_decline['page']))}
+                        به‌تنهایی {top_drop:,.0f} کلیک افت داشته است؛
+                        سایر صفحات در مجموع {top_drop - abs(total_change):,.0f} کلیک رشد داشته‌اند
+                        و افت خالص {abs(total_change):,.0f} کلیک شده است.
+                    </p>
+                    """
+
+                elif decline_concentration is not None:
                     html += f"""
                     <p>
                         صفحه
@@ -877,14 +936,6 @@ def generate_html_report(out_dir,
                     <p>
                         میزان افت این صفحه دقیقاً برابر با افت خالص کل صفحات است.
                         تغییرات سایر صفحات در مجموع اثر خالصی بر میزان افت نداشته‌اند.
-                    </p>
-                    """
-
-                elif decline_concentration is not None and decline_concentration > 100:
-                    html += """
-                    <p>
-                        افت این صفحه از افت خالص کل صفحات بیشتر بوده است؛
-                        بنابراین رشد برخی صفحات دیگر بخشی از این افت را جبران کرده است.
                     </p>
                     """
 
@@ -1189,6 +1240,7 @@ def generate_html_report(out_dir,
         quality_summary["بازه زمانی"] = quality_summary["بازه زمانی"].replace({
             "current": "جاری",
             "previous": "قبلی",
+            "current_query_page": "جاری (عبارت و صفحه)",
         })
 
         html += "<h2>خلاصه کیفیت داده</h2>"
@@ -1285,8 +1337,20 @@ def generate_html_report(out_dir,
         """
 
     # فرصت‌های CTR
-    if not low_ctr.empty:
-        html += "<h2>فرصت‌های بررسی CTR پایین</h2>"
+    html += "<h2>فرصت‌های بررسی CTR پایین</h2>"
+    if low_ctr.empty:
+        limit = f" با حداقل {int(min_impr)} نمایش" if min_impr is not None else ""
+        html += (
+            f"<p>در این بازه، هیچ عبارتی{limit} شرایط CTR پایین را نداشت. "
+            "این به‌معنای نبود مشکل نیست؛ بازه طولانی‌تر داده بیشتری برای ارزیابی می‌دهد.</p>"
+        )
+    else:
+        if "confidence" in low_ctr.columns and (low_ctr["confidence"] == LOW_CONFIDENCE).any():
+            html += (
+                "<p>ردیف‌های «کم‌اطمینان» عبارت هم‌رتبه کافی نداشتند و فقط با سقف ثابت "
+                f"{max_ctr * 100:g}٪ سنجیده شده‌اند. در رتبه‌های پایین، CTR کم طبیعی است؛ "
+                "پیش از اقدام، رتبه و نتایج جستجو را بررسی کنید.</p>"
+            )
 
         low_ctr_display_columns = [
             "query",
@@ -1294,7 +1358,9 @@ def generate_html_report(out_dir,
             "clicks",
             "ctr",
             "position",
+            "expected_ctr",
             "potential_click_gap",
+            "confidence",
         ]
 
         low_ctr_display = low_ctr[
@@ -1307,15 +1373,21 @@ def generate_html_report(out_dir,
         )
 
     # فرصت‌های صفحه اول
-    if not near_page_one.empty:
-        lo = near_page_one_settings.get("lo", 8)
-        hi = near_page_one_settings.get("hi", 20)
+    lo = near_page_one_settings.get("lo", 8)
+    hi = near_page_one_settings.get("hi", 20)
 
+    html += (
+        f"<h2>عبارات با رتبه متوسط بین "
+        f"{lo} تا {hi}</h2>"
+    )
+
+    if near_page_one.empty:
+        near_min = near_page_one_settings.get("min_impr", 100)
         html += (
-            f"<h2>عبارات با رتبه متوسط بین "
-            f"{lo} تا {hi}</h2>"
+            f"<p>در این بازه، عبارتی با رتبه متوسط {lo} تا {hi} و حداقل "
+            f"{near_min} نمایش شناسایی نشد.</p>"
         )
-
+    else:
         near_page_one_display_columns = [
             "query",
             "impressions",
@@ -1408,9 +1480,11 @@ def generate_html_report(out_dir,
         img_path = out_dir / img_name
 
         if img_path.exists():
+            # نمودار داخل فایل HTML قرار می‌گیرد تا گزارش به‌تنهایی قابل ارسال باشد
+            data = base64.b64encode(img_path.read_bytes()).decode("ascii")
             html += (
                 f"<h3>{chart_title}</h3>"
-                f'<img src="{escape(img_name)}" '
+                f'<img src="data:image/png;base64,{data}" '
                 f'alt="{escape(chart_title)}">'
             )
 
@@ -1421,8 +1495,8 @@ def generate_html_report(out_dir,
     html += "<p>در این بخش، منبع داده، تنظیمات تحلیل و محدودیت‌های مؤثر بر تفسیر نتایج گزارش ارائه می‌شود.</p>"
 
     html += f"<p><strong>منبع داده:</strong> {escape(str(data_source))}</p>"
-    html += f"<p><strong>بازه جاری:</strong> {escape(str(current_period))}</p>"
-    html += f"<p><strong>بازه قبلی:</strong> {escape(str(previous_period))}</p>"
+    html += f"<p><strong>بازه جاری:</strong> {ltr_dates(current_period)}</p>"
+    html += f"<p><strong>بازه قبلی:</strong> {ltr_dates(previous_period)}</p>"
     if current_rows is not None:
         html += f"<p><strong>تعداد ردیف‌های باقی‌مانده پس از پاک‌سازی در بازه جاری:</strong> {int(current_rows)}</p>"
 
@@ -1435,7 +1509,17 @@ def generate_html_report(out_dir,
             f"{int(min_impr)}</p>"
         )
 
-    if max_ctr is not None:
+    if metadata.get("ctr_method") == "position":
+        html += (
+            "<p><strong>معیار CTR پایین:</strong> کمتر از "
+            f"{metadata['ctr_ratio'] * 100:g}٪ِ میانه CTR عبارت‌های هم‌رتبه همین سایت "
+            f"(حداقل {metadata['min_cohort']} عبارت دیگر) و فاصله حداقل "
+            f"{metadata['min_gap']:g} کلیک. عبارت‌های برند از بقیه جدا نشده‌اند.</p>"
+            "<p><strong>عبارت‌های سنجیده‌شده با سقف ثابت "
+            f"{max_ctr * 100:g}٪ (کمبود هم‌رتبه، کم‌اطمینان):</strong> "
+            f"{int(metadata.get('ctr_fallback', 0))}</p>"
+        )
+    elif max_ctr is not None:
         html += (
             f"<p><strong>آستانه CTR برای شناسایی فرصت:</strong> "
             f"{max_ctr * 100:.1f}٪</p>"
