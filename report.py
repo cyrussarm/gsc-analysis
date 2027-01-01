@@ -2,6 +2,7 @@ import base64
 import re
 from pathlib import Path
 import pandas as pd
+from urllib.parse import urlsplit
 from html import escape
 from page_titles import get_page_title
 from low_ctr import LOW_CONFIDENCE
@@ -107,9 +108,48 @@ COLUMN_LABELS = {
 
     "page_count": "تعداد صفحه",
     "confidence": "مبنای مقایسه",
+    "cohort_size": "تعداد عبارت هم‌رتبه",
+    "query_raw": "عبارت جستجوی خام",
+    "page_raw": "آدرس صفحه خام",
+    "intent": "قصد جستجو",
+    "intent_subtype": "زیرنوع قصد",
+    "intent_signals": "نشانه‌های قصد",
+    "intent_rule_strength": "قوت قاعده",
+    "intent_manual_review": "نیاز به بررسی دستی",
 
 
 }
+
+STATUS_LABELS = {
+    "complete": "کامل",
+    "missing": "وارد نشده",
+    "partial": "ناقص",
+    "invalid": "نامعتبر",
+}
+
+SOURCE_LABELS = {
+    "user_input": "تاریخ واردشده توسط کاربر",
+    "not_provided": "تاریخی ارائه نشده است",
+    "api_request": "بازه درخواست‌شده از API",
+    "file_data": "استخراج‌شده از داده‌های فایل",
+}
+
+API_LIMITATIONS = [
+    "Google Search Console برای رعایت حریم خصوصی، برخی عبارت‌های جستجوی ناشناس را به‌صورت ردیف مستقل در خروجی گزارش‌ها نمایش نمی‌دهد.",
+    "Search Analytics API تضمین نمی‌کند تمام ردیف‌های داده را برگرداند و ممکن است فقط بخشی از ردیف‌ها را ارائه کند.",
+    "تفکیک داده‌ها بر اساس Query و Page نیز ممکن است با محدودیت پوشش داده همراه باشد.",
+    "استفاده از Pagination این محدودیت‌ها را برطرف نمی‌کند. بنابراین تعداد ردیف‌های دریافتی یا باقی‌مانده پس از پاک‌سازی، معادل تعداد کل عبارت‌های جستجوی ثبت‌شده در Search Console نیست.",
+]
+
+
+def period_warning(date_source):
+    """هشدار تأییدنشدن پوشش زمانی داده؛ مشترک بین HTML و Excel."""
+    if date_source == "user_input":
+        return "فایل CSV فاقد بُعد تاریخ است؛ بنابراین بازه اعلام‌شده توسط کاربر از روی داده‌ها قابل تأیید نیست."
+    if date_source == "api_request":
+        return "این بازه، بازه درخواست‌شده از API است و لزوماً به معنای تأیید پوشش واقعی داده‌ها نیست."
+    return "پوشش زمانی واقعی داده‌ها از اطلاعات موجود قابل تأیید نیست."
+
 
 def translate_columns(df):
     return df.rename(columns=COLUMN_LABELS)
@@ -158,8 +198,47 @@ def ltr_dates(text):
         r"\d{4}-\d{2}-\d{2}", r'<bdi dir="ltr">\g<0></bdi>', escape(str(text))
     )
 
-def render_page_link(url):
-    title = get_page_title(url) or url
+def is_allowed_page_url(url, site_url):
+    if not isinstance(url, str) or not isinstance(site_url, str):
+        return False
+
+    try:
+        page = urlsplit(url.strip())
+        site = urlsplit(site_url.strip())
+
+        if page.scheme.lower() not in ("http", "https"):
+            return False
+
+        if site.scheme.lower() not in ("http", "https"):
+            return False
+
+        if not page.hostname or not site.hostname:
+            return False
+
+        if page.username or page.password:
+            return False
+
+        if page.port not in (None, 80, 443):
+            return False
+
+        page_host = page.hostname.lower().rstrip(".")
+        site_host = site.hostname.lower().rstrip(".")
+
+        return (
+            page_host == site_host
+            or page_host.endswith("." + site_host)
+        )
+
+    except ValueError:
+        return False
+
+def render_page_link(url, site_url=None):
+    # فقط آدرس‌های وب لینک می‌شوند
+    if not url.strip().lower().startswith(("http://", "https://")):
+        return escape(url)
+
+    title = get_page_title(url) if is_allowed_page_url(url, site_url) else None
+    title = title or url
 
     return (
         f'<a href="{escape(url, quote=True)}" '
@@ -177,6 +256,7 @@ def generate_html_report(out_dir,
     data_source = metadata.get("data_source", "نامشخص")
     current_period = metadata.get("current_period", "نامشخص")
     previous_period = metadata.get("previous_period", "نامشخص")
+    site_url = metadata.get("site_url")
     current_rows = metadata.get("current_rows")
     previous_rows = metadata.get("previous_rows")
     min_impr = metadata.get("min_impr")
@@ -187,23 +267,23 @@ def generate_html_report(out_dir,
     out_dir = Path(out_dir)
 
     # خواندن خروجی‌ها
-    low_ctr = pd.read_csv(out_dir / "low_ctr_opportunities.csv", encoding="utf-8-sig") if (out_dir / "low_ctr_opportunities.csv").exists() else pd.DataFrame()
-    near_page_one = pd.read_csv(out_dir / "near_page_one.csv", encoding="utf-8-sig") if (out_dir / "near_page_one.csv").exists() else pd.DataFrame()
-    growth = pd.read_csv(out_dir / "growth.csv", encoding="utf-8-sig") if (out_dir / "growth.csv").exists() else pd.DataFrame()
-    declines = pd.read_csv(out_dir / "declines.csv", encoding="utf-8-sig") if (out_dir / "declines.csv").exists() else pd.DataFrame()
-    quality = pd.read_csv(out_dir / "data_quality.csv", encoding="utf-8-sig") if (out_dir / "data_quality.csv").exists() else pd.DataFrame()
+    low_ctr = pd.read_csv(out_dir / "low_ctr_opportunities.csv", encoding="utf-8-sig", keep_default_na=False, na_values=[""]) if (out_dir / "low_ctr_opportunities.csv").exists() else pd.DataFrame()
+    near_page_one = pd.read_csv(out_dir / "near_page_one.csv", encoding="utf-8-sig", keep_default_na=False, na_values=[""]) if (out_dir / "near_page_one.csv").exists() else pd.DataFrame()
+    growth = pd.read_csv(out_dir / "growth.csv", encoding="utf-8-sig", keep_default_na=False, na_values=[""]) if (out_dir / "growth.csv").exists() else pd.DataFrame()
+    declines = pd.read_csv(out_dir / "declines.csv", encoding="utf-8-sig", keep_default_na=False, na_values=[""]) if (out_dir / "declines.csv").exists() else pd.DataFrame()
+    quality = pd.read_csv(out_dir / "data_quality.csv", encoding="utf-8-sig", keep_default_na=False, na_values=[""]) if (out_dir / "data_quality.csv").exists() else pd.DataFrame()
     # داده‌های عملکرد صفحات
     pages_summary_path = out_dir / "pages_summary.csv"
     pages_comparison_path = out_dir / "pages_comparison.csv"
 
     pages_summary = (
-        pd.read_csv(pages_summary_path, encoding="utf-8-sig")
+        pd.read_csv(pages_summary_path, encoding="utf-8-sig", keep_default_na=False, na_values=[""])
         if pages_summary_path.exists()
         else pd.DataFrame()
     )
 
     pages_comparison = (
-        pd.read_csv(pages_comparison_path, encoding="utf-8-sig")
+        pd.read_csv(pages_comparison_path, encoding="utf-8-sig", keep_default_na=False, na_values=[""])
         if pages_comparison_path.exists()
         else pd.DataFrame()
     )
@@ -326,7 +406,7 @@ def generate_html_report(out_dir,
             }
 
     # کنترل تطابق مجموع داده‌های دو فایل صفحات
-    page_summary_consistent = False
+    page_summary_consistent = None
 
     if page_period_metrics is not None and page_metrics:
         page_summary_consistent = (
@@ -349,7 +429,13 @@ def generate_html_report(out_dir,
         if not page_declines.empty
         else None
     )
-    print("تطابق داده‌های صفحات:", page_summary_consistent)
+
+    if page_summary_consistent is None:
+        print("تطابق داده‌های صفحات: قابل بررسی نیست (داده صفحات موجود نیست)")
+    elif page_summary_consistent:
+        print("تطابق داده‌های صفحات: تأیید شد")
+    else:
+        print("تطابق داده‌های صفحات: مغایرت دارد")
 
     # محاسبه میزان تمرکز رشد کلیک صفحات
     growth_concentration = None
@@ -495,19 +581,22 @@ def generate_html_report(out_dir,
             f"صفحه مرتبط و تغییرات سایر شاخص‌ها را بررسی کنید.</li>"
         )
 
-    if not quality.empty:
-        prev = quality[quality["period"] == "previous"]
-        if (
-            not prev.empty
-            and "ctr_recomputed_rows" in prev.columns
-            and int(prev.iloc[0]["ctr_recomputed_rows"]) > 0
-        ):
-            recommendations.append(
-                f"<li><strong>هشدار کیفیت داده:</strong> در بازه قبلی، "
-                f"{int(prev.iloc[0]['ctr_recomputed_rows'])} ردیف دارای CTR "
-                f"گزارش‌شده متفاوت با CTR محاسبه‌شده بودند. "
-                f"تحلیل‌های CTR را با احتیاط بیشتری برای بازه قبلی تفسیر کنید.</li>"
-            )
+    if not quality.empty and "ctr_recomputed_rows" in quality.columns:
+        period_names = {
+            "current": "بازه جاری",
+            "previous": "بازه قبلی",
+            "current_query_page": "داده Query-Page بازه جاری",
+        }
+        for _, record in quality.iterrows():
+            count = record["ctr_recomputed_rows"]
+            if pd.notna(count) and count > 0:
+                name = period_names.get(record["period"], str(record["period"]))
+                recommendations.append(
+                    f"<li><strong>هشدار کیفیت داده:</strong> در {escape(name)}، "
+                    f"{int(count)} ردیف دارای CTR "
+                    f"گزارش‌شده متفاوت با CTR محاسبه‌شده بودند. "
+                    f"تحلیل‌های CTR را با احتیاط بیشتری تفسیر کنید.</li>"
+                )
 
     # --- ساخت HTML (یک بار!) ---
     html = f"""
@@ -515,7 +604,7 @@ def generate_html_report(out_dir,
     <html dir="rtl" lang="fa">
     <head>
         <meta charset="UTF-8">
-        <title>{title}</title>
+        <title>{escape(str(title))}</title>
         <style>
             body {{ font-family: Tahoma, sans-serif; margin: 0; padding: 0; background: #f9f9f9; line-height: 1.6; }}
             .content {{ padding: 2rem; }}
@@ -742,30 +831,99 @@ def generate_html_report(out_dir,
     <body>
         <!-- هدر -->
         <header class="site-header">
-            <a href="{blog_url}" class="brand">{blog_name}</a>
+            <a href="{escape(str(blog_url), quote=True)}" class="brand">{escape(str(blog_name))}</a>
             <div class="links">
-                <a href="{blog_url}" target="_blank">وبلاگ</a>
-                <a href="{github_url}" target="_blank">گیت‌هاب پروژه</a>
+                <a href="{escape(str(blog_url), quote=True)}" target="_blank" rel="noopener noreferrer">وبلاگ</a>
+                <a href="{escape(str(github_url), quote=True)}" target="_blank" rel="noopener noreferrer">گیت‌هاب پروژه</a>
             </div>
         </header>
-
         <div class="content">
-            <h1>{title}</h1>
+            <h1>{escape(str(title))}</h1>
             <p>تاریخ تولید: <bdi dir="ltr">{pd.Timestamp.now().strftime('%Y-%m-%d %H:%M')}</bdi></p>
     """
-    if "current_period" in metadata:
+    if "current_period" in metadata and not metadata.get("periods"):
         html += (
             f'<p class="period"><strong>بازه جاری:</strong> {ltr_dates(current_period)}<br>'
             f"<strong>بازه قبلی:</strong> {ltr_dates(previous_period)}</p>"
         )
+        # وضعیت اطلاعات بازه‌های زمانی
+    periods = metadata.get("periods", {})
+
+    if periods:
+        html += "<h2>اطلاعات بازه‌های زمانی و منبع تاریخ</h2>"
+
+        for period_key, period_label in [
+            ("current", "بازه جاری"),
+            ("baseline", "بازه مبنا"),
+        ]:
+
+            period_info = periods.get(period_key)
+            if not period_info:
+                continue
+
+            has_data = period_info.get("has_data", True)
+            error = period_info.get("error")
+            html += f"<h3>{period_label}</h3>"
+
+            if not has_data:
+                html += (
+                    "<p>برای این دوره داده‌ای ارائه نشده است؛ "
+                    "بنابراین اطلاعات بازه زمانی آن قابل نمایش نیست.</p>"
+                )
+                continue
+
+            if error:
+                html += (
+                    f"<p class='chart-note'>"
+                    f"<strong>توضیح وضعیت تاریخ:</strong> {escape(str(error))}"
+                    f"</p>"
+                )
+
+            declared = period_info.get("declared") or {}
+
+            start_date = declared.get("start_date")
+            end_date = declared.get("end_date")
+
+            input_status = period_info.get("input_status")
+            date_source = period_info.get("date_source")
+
+            html += (
+                f"<p><strong>وضعیت ورود تاریخ:</strong> "
+                f"{STATUS_LABELS.get(input_status, 'نامشخص')}</p>"
+            )
+
+            html += (
+                f"<p><strong>منبع تاریخ:</strong> "
+                f"{SOURCE_LABELS.get(date_source, 'نامشخص')}</p>"
+            )
+
+            if start_date and end_date:
+                html += (
+                    f"<p><strong>بازه {'درخواست‌شده' if date_source == 'api_request' else 'اعلام‌شده'}:</strong> "
+                    f"{ltr_dates(start_date)} تا {ltr_dates(end_date)}</p>"
+                )
+            else:
+                html += (
+                    "<p>بازه زمانی کامل و معتبری برای این دوره اعلام نشده است.</p>"
+                )
+
+            if period_info.get("observed") is None:
+                html += f"<p class='chart-note'>{period_warning(date_source)}</p>"
+    page_source = {
+        "Google Search Console API": "Search Console API",
+        "CSV": "فایل CSV",
+        "Demo": "داده آزمایشی",
+    }.get(data_source, "ورودی")
+
+    print("pages_summary.csv exists:", pages_summary_path.exists())
+    print("pages_summary rows:", len(pages_summary))
+    print("pages_comparison.csv exists:", pages_comparison_path.exists())
+    print("pages_comparison rows:", len(pages_comparison))
+    print("page_period_metrics:", page_period_metrics)
+    print("page_summary_consistent:", page_summary_consistent)
+
     # --- خلاصه مدیریتی ---
-    html += """
-    <h2>خلاصه مدیریتی</h2>
-    <p class="chart-note">
-        ارزیابی عملکرد کلی بر اساس داده‌های Page در Search Console API انجام شده است.
-        رشد یا افت صفحات منفرد فقط برای صفحاتی گزارش می‌شود که داده قابل مقایسه در هر دو دوره دارند.
-    </p>
-    """
+    html += "<h2>خلاصه مدیریتی</h2>"
 
     if page_period_metrics is not None and page_summary_consistent:
 
@@ -820,7 +978,7 @@ def generate_html_report(out_dir,
             html += f"""
             <li>
                 <strong>بیشترین رشد کلیک:</strong>
-                صفحه {render_page_link(str(top_page_growth['page']))}
+                صفحه {render_page_link(str(top_page_growth['page']), site_url)}
                 با افزایش {top_page_growth['clicks_change']:+,.0f} کلیک.
             </li>
             """
@@ -829,7 +987,7 @@ def generate_html_report(out_dir,
             html += f"""
             <li>
                 <strong>بیشترین افت کلیک:</strong>
-                صفحه {render_page_link(str(top_page_decline['page']))}
+                صفحه {render_page_link(str(top_page_decline['page']), site_url)}
                 با کاهش {abs(top_page_decline['clicks_change']):,.0f} کلیک.
             </li>
             """
@@ -850,11 +1008,19 @@ def generate_html_report(out_dir,
             <h3>برداشت مدیریتی</h3>
         """
 
-        if page_period_metrics is None or not page_summary_consistent:
+        if page_period_metrics is None or page_summary_consistent is None:
             html += """
             <p>
-                به دلیل نبود داده کافی یا ناسازگاری داده‌ها،
+                به دلیل نبود داده کافی برای بررسی عملکرد صفحات،
                 امکان ارائه برداشت قابل اتکا از تغییرات کلی صفحات وجود ندارد.
+            </p>
+            """
+
+        elif not page_summary_consistent:
+            html += """
+            <p>
+                بین مجموع داده‌های عملکرد صفحات و داده‌های مقایسه‌ای
+                مغایرت وجود دارد؛ بنابراین برداشت مدیریتی از تغییرات کلی صفحات ارائه نمی‌شود.
             </p>
             """
 
@@ -874,7 +1040,7 @@ def generate_html_report(out_dir,
                     html += f"""
                     <p>
                         صفحه
-                        {render_page_link(str(top_page_growth['page']))}
+                        {render_page_link(str(top_page_growth['page']), site_url)}
                         به‌تنهایی {top_change:,.0f} کلیک رشد داشته است؛
                         سایر صفحات در مجموع {top_change - total_change:,.0f} کلیک افت داشته‌اند
                         و رشد خالص {total_change:,.0f} کلیک شده است.
@@ -887,7 +1053,7 @@ def generate_html_report(out_dir,
                     html += f"""
                     <p>
                         صفحه
-                        {render_page_link(str(top_page_growth['page']))}
+                        {render_page_link(str(top_page_growth['page']), site_url)}
                         به‌تنهایی معادل {concentration_text}
                         از رشد خالص کلیک صفحات را ایجاد کرده است.
                     </p>
@@ -914,7 +1080,7 @@ def generate_html_report(out_dir,
                     html += f"""
                     <p>
                         صفحه
-                        {render_page_link(str(top_page_decline['page']))}
+                        {render_page_link(str(top_page_decline['page']), site_url)}
                         به‌تنهایی {top_drop:,.0f} کلیک افت داشته است؛
                         سایر صفحات در مجموع {top_drop - abs(total_change):,.0f} کلیک رشد داشته‌اند
                         و افت خالص {abs(total_change):,.0f} کلیک شده است.
@@ -925,7 +1091,7 @@ def generate_html_report(out_dir,
                     html += f"""
                     <p>
                         صفحه
-                        {render_page_link(str(top_page_decline['page']))}
+                        {render_page_link(str(top_page_decline['page']), site_url)}
                         به‌تنهایی معادل {decline_concentration:.1f}%
                         از افت خالص کلیک صفحات را به خود اختصاص داده است.
                     </p>
@@ -950,7 +1116,7 @@ def generate_html_report(out_dir,
                 html += f"""
                 <p>
                     بیشترین افت کلیک مربوط به صفحه
-                    {render_page_link(str(top_page_decline['page']))}
+                    {render_page_link(str(top_page_decline['page']), site_url)}
                     با {abs(top_page_decline['clicks_change']):,.0f}
                     کلیک کاهش است.
                 </p>
@@ -977,9 +1143,9 @@ def generate_html_report(out_dir,
 
     # عملکرد صفحات
     html += "<h2>عملکرد صفحات سایت</h2>"
-    html += """
+    html += f"""
     <p class="chart-note">
-     آمار این بخش بر اساس داده‌های صفحات دریافت‌شده از Search Console API
+     آمار این بخش بر اساس داده‌های صفحات از {page_source}
      محاسبه شده است و لزوماً معادل کل عملکرد ارگانیک سایت نیست.
      مجموع داده‌های Page ممکن است با گزارش‌های Query و Query-Page تفاوت داشته باشد.
     </p>
@@ -1036,7 +1202,7 @@ def generate_html_report(out_dir,
             html += f"""
             <div class="bar-row">
                 <span title="{escape(page_url, quote=True)}">
-                    {render_page_link(str(row["page"]))}
+                    {render_page_link(str(row["page"]), site_url)}
             </span>
                 <div class="bar-track">
                     <div class="bar-fill" style="width:{width:.1f}%"></div>
@@ -1121,7 +1287,7 @@ def generate_html_report(out_dir,
                     html += f"""
                     <div class="bar-row">
                         <span title="{escape(page_url, quote=True)}">
-                            {render_page_link(page_url)}
+                            {render_page_link(page_url, site_url)}
                         </span>
                         <div class="change-track">
                             <div class="change-half change-negative">
@@ -1409,6 +1575,14 @@ def generate_html_report(out_dir,
             classes="table"
         )
 
+        html += (
+        "<p class='chart-note'>"
+        "رتبه نمایش‌داده‌شده، میانگین جایگاه عبارت در بازه مورد بررسی است "
+        "و لزوماً نشان‌دهنده جایگاه ثابت آن در نتایج جستجو نیست. "
+        "دسته‌بندی رتبه نیز بر اساس همین میانگین انجام شده است."
+        "</p>"
+    )
+
     # ستون‌های موردنیاز برای مقایسه رشد و افت
     comparison_display_columns = [
         "query",
@@ -1495,8 +1669,59 @@ def generate_html_report(out_dir,
     html += "<p>در این بخش، منبع داده، تنظیمات تحلیل و محدودیت‌های مؤثر بر تفسیر نتایج گزارش ارائه می‌شود.</p>"
 
     html += f"<p><strong>منبع داده:</strong> {escape(str(data_source))}</p>"
-    html += f"<p><strong>بازه جاری:</strong> {ltr_dates(current_period)}</p>"
-    html += f"<p><strong>بازه قبلی:</strong> {ltr_dates(previous_period)}</p>"
+
+    search_type = metadata.get("search_type")
+
+    if search_type is None:
+        search_type_label = (
+            "برای داده آزمایشی اعمال نمی‌شود"
+            if data_source == "Demo"
+            else "نامشخص"
+        )
+    else:
+        search_type_label = str(search_type)
+
+    html += (
+        f"<p><strong>نوع جستجو (Search Type):</strong> "
+        f"{escape(search_type_label)}</p>"
+    )
+
+    periods = metadata.get("periods", {})
+
+    if periods:
+        for period_key, period_label in [
+            ("current", "بازه جاری"),
+            ("baseline", "بازه قبلی"),
+        ]:
+            period_info = periods.get(period_key)
+
+            if not period_info:
+                continue
+
+            if not period_info.get("has_data", True):
+                continue
+
+            declared = period_info.get("declared") or {}
+            start_date = declared.get("start_date")
+            end_date = declared.get("end_date")
+
+            if start_date and end_date:
+                html += (
+                    f"<p><strong>{period_label} "
+                    f"({'درخواست‌شده' if period_info.get('date_source') == 'api_request' else 'اعلام‌شده'}):</strong> "
+                    f"{ltr_dates(start_date)} تا "
+                    f"{ltr_dates(end_date)}</p>"
+                )
+    else:
+        html += (
+            f"<p><strong>بازه جاری:</strong> "
+            f"{ltr_dates(current_period)}</p>"
+        )
+        html += (
+            f"<p><strong>بازه قبلی:</strong> "
+            f"{ltr_dates(previous_period)}</p>"
+        )
+
     if current_rows is not None:
         html += f"<p><strong>تعداد ردیف‌های باقی‌مانده پس از پاک‌سازی در بازه جاری:</strong> {int(current_rows)}</p>"
 
@@ -1617,28 +1842,7 @@ def generate_html_report(out_dir,
     # محدودیت پوشش داده‌های API
     if data_source == "Google Search Console API":
         html += "<h3>محدودیت پوشش داده‌های API</h3>"
-        html += """
-        <ul>
-            <li>
-                Google Search Console برای رعایت حریم خصوصی،
-                برخی عبارت‌های جستجوی ناشناس را به‌صورت ردیف مستقل
-                در خروجی گزارش‌ها نمایش نمی‌دهد.
-            </li>
-            <li>
-                Search Analytics API تضمین نمی‌کند تمام ردیف‌های داده
-                را برگرداند و ممکن است فقط بخشی از ردیف‌ها را ارائه کند.
-            </li>
-            <li>
-                تفکیک داده‌ها بر اساس Query و Page نیز ممکن است
-                با محدودیت پوشش داده همراه باشد.
-            </li>
-            <li>
-                استفاده از Pagination این محدودیت‌ها را برطرف نمی‌کند.
-                بنابراین تعداد ردیف‌های دریافتی یا باقی‌مانده پس از پاک‌سازی،
-                معادل تعداد کل عبارت‌های جستجوی ثبت‌شده در Search Console نیست.
-            </li>
-        </ul>
-        """
+        html += "<ul>" + "".join(f"<li>{item}</li>" for item in API_LIMITATIONS) + "</ul>"
 
     html += "</div>"
 

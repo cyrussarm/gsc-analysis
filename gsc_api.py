@@ -121,13 +121,15 @@ def get_search_analytics(
         if len(rows) < row_limit:
             break
 
-    columns = dimensions + [
-        "clicks", "impressions", "ctr", "position"
-    ]
+    columns = dimensions + ["clicks", "impressions", "ctr", "position"]
+    df = pd.DataFrame(records, columns=columns)
 
     print(f"تعداد درخواست‌های API: {request_count}")
-    print(f"تعداد کل ردیف‌های دریافتی: {len(records)}")
-    return pd.DataFrame(records, columns=columns)
+    print(f"تعداد کل ردیف‌های دریافتی: {len(df)}")
+    print(f"مجموع کلیک‌ها: {df['clicks'].sum()}")
+    print(f"مجموع نمایش‌ها: {df['impressions'].sum()}")
+
+    return df
 
 
 if __name__ == "__main__":

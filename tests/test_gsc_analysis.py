@@ -444,10 +444,10 @@ class GSCAnalysisTests(unittest.TestCase):
 
         buckets = result.set_index("query")["pos_bucket"]
 
-        self.assertEqual(buckets["query_1"], "انتهای صفحه اول")
-        self.assertEqual(buckets["query_2"], "انتهای صفحه اول")
-        self.assertEqual(buckets["query_3"], "صفحه دوم")
-        self.assertEqual(buckets["query_4"], "صفحه دوم")
+        self.assertEqual(buckets["query_1"], "میانگین رتبه ۸ تا ۱۰")
+        self.assertEqual(buckets["query_2"], "میانگین رتبه ۸ تا ۱۰")
+        self.assertEqual(buckets["query_3"], "میانگین رتبه بین ۱۰ تا ۲۰")
+        self.assertEqual(buckets["query_4"], "میانگین رتبه بین ۱۰ تا ۲۰")
 
         self.assertNotIn("query_6", buckets.index)
 
@@ -473,8 +473,8 @@ class GSCAnalysisTests(unittest.TestCase):
         self.assertEqual(len(result),2)
         self.assertTrue((result["position"]>=9.0).all())
         self.assertTrue((result["position"]<=15.0).all())
-        self.assertEqual(result.loc[result["query"] == "query_2", "pos_bucket"].iloc[0], "انتهای صفحه اول")
-        self.assertEqual(result.loc[result["query"] == "query_3", "pos_bucket"].iloc[0], "صفحه دوم")
+        self.assertEqual(result.loc[result["query"] == "query_2", "pos_bucket"].iloc[0], "میانگین رتبه ۸ تا ۱۰")
+        self.assertEqual(result.loc[result["query"] == "query_3", "pos_bucket"].iloc[0], "میانگین رتبه بین ۱۰ تا ۲۰")
 
 
     def test_invalid_numeric_inputs(self):
@@ -513,10 +513,10 @@ class GSCAnalysisTests(unittest.TestCase):
         result = near_page_one(df)
         buckets = result.set_index("query")["pos_bucket"]
 
-        self.assertEqual(buckets["q1"], "انتهای صفحه اول")
-        self.assertEqual(buckets["q2"], "انتهای صفحه اول")
-        self.assertEqual(buckets["q3"], "صفحه دوم")
-        self.assertEqual(buckets["q4"], "صفحه دوم")
+        self.assertEqual(buckets["q1"], "میانگین رتبه ۸ تا ۱۰")
+        self.assertEqual(buckets["q2"], "میانگین رتبه ۸ تا ۱۰")
+        self.assertEqual(buckets["q3"], "میانگین رتبه بین ۱۰ تا ۲۰")
+        self.assertEqual(buckets["q4"], "میانگین رتبه بین ۱۰ تا ۲۰")
 
     def test_multiple_grouping_columns(self):
         df = pd.DataFrame({

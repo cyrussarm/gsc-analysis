@@ -52,7 +52,7 @@ def near_page_one(df, by="query", min_impr=100, lo=8, hi=20):
     (result["position"] > 10) & (result["position"] <= 20)
                  ]
 
-    choices = ["انتهای صفحه اول", "صفحه دوم"]
+    choices = ["میانگین رتبه ۸ تا ۱۰", "میانگین رتبه بین ۱۰ تا ۲۰"]
 
     result["pos_bucket"] = np.select(
     conditions,

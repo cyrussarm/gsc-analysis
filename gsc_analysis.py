@@ -1,4 +1,4 @@
-
+import json
 from pathlib import Path
 from load_csv import load_csv
 from clean import clean
@@ -14,10 +14,39 @@ from plots import plot_barh, plot_intent, plot_ctr_vs_position
 from query_page_performance import query_page_performance
 from gsc_api import get_service, get_search_analytics
 from query_page_analysis import analyze_query_pages
+from excel_report import generate_excel_report
 import pandas as pd
-
-
 import argparse
+from urllib.parse import urlsplit
+
+
+def validate_site_url(value):
+    if not value:
+        raise ValueError("آدرس سایت باید مشخص شود.")
+
+    try:
+        parsed = urlsplit(value.strip())
+
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.port not in (None, 80, 443)
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError
+
+        return value.strip().rstrip("/") + "/"
+
+    except ValueError:
+        raise ValueError(
+            "آدرس سایت باید URL-prefix معتبر باشد؛ "
+            "مثلاً https://example.com/ . "
+            "Property از نوع sc-domain پشتیبانی نمی‌شود."
+        )
+
 parser = argparse.ArgumentParser(description="تحلیل Google Search Console")
 parser.add_argument("--demo", action="store_true", help="اجرای آزمایشی")
 parser.add_argument("--csv", help="CSV بازه جاری")
@@ -38,12 +67,105 @@ parser.add_argument("--ctr-ratio", type=float, default=0.7, help="CTR کمتر �
 parser.add_argument("--min-gap", type=float, default=3.0, help="حداقل فاصله کلیک در روش position")
 parser.add_argument("--page-csv", help="مسیر فایل Pages.csv از GSC")
 parser.add_argument("--device-csv", help="مسیر فایل Devices.csv از GSC")
+parser.add_argument("--current-start")
+parser.add_argument("--current-end")
+parser.add_argument("--previous-start")
+parser.add_argument("--previous-end")
+parser.add_argument("--site-url", help="دامنه وب‌سایت مجاز برای دریافت عنوان صفحات")
 args = parser.parse_args()
 
+
+def serialize_date_input(date_input, has_data=True):
+    return {
+        "input_status": date_input["input_status"],
+        "date_source": date_input["date_source"],
+        "declared": {
+            "start_date": (
+                date_input["start_date"].isoformat()
+                if date_input["start_date"] else None
+            ),
+            "end_date": (
+                date_input["end_date"].isoformat()
+                if date_input["end_date"] else None
+            ),
+        },
+        "observed": None,
+        "error": date_input["error"],
+        "has_data": has_data,
+    }
+
+
+def parse_csv_period(start_value, end_value):
+    raw_values = [start_value, end_value]
+
+    values = [
+        value.strip() if value and value.strip() else None
+        for value in raw_values
+    ]
+
+    if all(value is None for value in values):
+        return {
+            "input_status": "missing",
+            "date_source": "not_provided",
+            "start_date": None,
+            "end_date": None,
+            "error": None,
+        }
+
+    if any(value is None for value in values):
+        return {
+            "input_status": "partial",
+            "date_source": "user_input",
+            "start_date": None,
+            "end_date": None,
+            "error": "هر دو تاریخ شروع و پایان باید وارد شوند.",
+        }
+
+    try:
+        start_date = date.fromisoformat(values[0])
+        end_date = date.fromisoformat(values[1])
+
+    except ValueError:
+        return {
+            "input_status": "invalid",
+            "date_source": "user_input",
+            "start_date": None,
+            "end_date": None,
+            "error": "فرمت تاریخ باید YYYY-MM-DD باشد.",
+        }
+
+    if start_date > end_date:
+        return {
+            "input_status": "invalid",
+            "date_source": "user_input",
+            "start_date": None,
+            "end_date": None,
+            "error": "تاریخ شروع نباید بعد از تاریخ پایان باشد.",
+        }
+
+    return {
+        "input_status": "complete",
+        "date_source": "user_input",
+        "start_date": start_date,
+        "end_date": end_date,
+        "error": None,
+    }
+
+current_date_input = parse_csv_period(
+    args.current_start,
+    args.current_end,
+)
+
+baseline_date_input = parse_csv_period(
+    args.previous_start,
+    args.previous_end,
+)
 if args.days < 1 or args.lag_days < 0:
     parser.error("--days باید مثبت و --lag-days نامنفی باشد")
 
 page_quality = None
+pages_agg = None
+devices_agg = None
 
 # تعیین روش دریافت داده
 modes = [args.demo, bool(args.csv), args.api]
@@ -57,8 +179,49 @@ if args.csv_prev and not args.csv:
 if args.api and not args.site:
     parser.error("در حالت API باید --site را مشخص کنی")
 
+if args.api and args.page_csv:
+    parser.error("--page-csv همراه --api قابل استفاده نیست")
+
+# فایل‌هایی که خود برنامه در پوشه خروجی می‌سازد
+OUTPUT_FILES = (
+    "data_quality.csv", "pages_summary.csv", "pages_comparison.csv",
+    "pages_top_clicks.csv",
+    "pages_current.csv", "pages_previous.csv",
+    "query_current.csv", "query_previous.csv",
+    "query_page_current_raw.csv", "query_page_previous_raw.csv",
+    "query_page_performance.csv",
+    "period_comparison_all.csv", "growth.csv", "declines.csv",
+    "low_ctr_opportunities.csv", "near_page_one.csv",
+    "intent_classification.csv", "devices_summary.csv",
+    "ctr_vs_position.png", "low_ctr_top.png",
+    "near_page_one_top.png", "intent.png",
+    "report.html", "gsc_analysis_report.xlsx",
+)
+
+# فایل ورودی نباید با خروجی هم‌مسیر باشد، وگرنه در پاک‌سازی حذف می‌شود
+output_paths = [Path(args.out) / name for name in OUTPUT_FILES]
+for input_file in (args.csv, args.csv_prev, args.page_csv, args.device_csv):
+    if input_file and Path(input_file).exists() and any(
+        path.exists() and path.samefile(input_file) for path in output_paths
+    ):
+        parser.error(f"فایل ورودی {input_file} داخل خروجی‌های --out است؛ --out دیگری انتخاب کنید")
+
+if args.api:
+    site_url = validate_site_url(args.site)
+elif args.csv:
+    site_url = validate_site_url(args.site_url)
+else:
+    site_url = None
+
 if args.demo:
-    cur, prev, page_data = make_demo()
+    (
+        cur,
+        prev,
+        page_data,
+        page_current,
+        page_previous
+    ) = make_demo()
+
     page_quality = page_data.attrs.get("quality", {}).copy()
 
 elif args.csv:
@@ -165,6 +328,10 @@ elif args.api:
 # مسیر خروجی
 out = Path(args.out)
 out.mkdir(parents=True, exist_ok=True)
+
+# حذف خروجی‌های اجرای قبلی تا داده کهنه وارد گزارش نشود
+for name in OUTPUT_FILES:
+    (out / name).unlink(missing_ok=True)
 
 # ذخیره عملکرد مستقل Page در بازه جاری
 if args.api:
@@ -324,16 +491,49 @@ report_metadata = {
     "ctr_fallback": low_ctr_result.attrs.get("fallback", 0),
     "compare_settings": compare_settings,
     "near_page_one_settings": near_page_one_settings,
+    "site_url": site_url,
 }
+
+
+if args.csv:
+    report_metadata["periods"] = {
+        "current": serialize_date_input(
+            current_date_input,
+            has_data=True,
+        ),
+        "baseline": serialize_date_input(
+            baseline_date_input,
+            has_data=args.csv_prev is not None,
+        ),
+    }
+
+if args.api:
+    report_metadata["periods"] = {
+        key: serialize_date_input({
+            "input_status": "complete",
+            "date_source": "api_request",
+            "start_date": first_day,
+            "end_date": last_day,
+            "error": None,
+        })
+        for key, first_day, last_day in (
+            ("current", start_date, end_date),
+            ("baseline", prev_start_date, prev_end_date),
+        )
+    }
+
 # اطلاعات منبع داده
 if args.demo:
     report_metadata["data_source"] = "Demo"
+    report_metadata["search_type"] = None
 
 elif args.csv:
     report_metadata["data_source"] = "CSV"
+    report_metadata["search_type"] = "نامشخص / تأییدنشده"
 
 elif args.api:
     report_metadata["data_source"] = "Google Search Console API"
+    report_metadata["search_type"] = "web"
 
 # اطلاعات بازه تحلیل
 if args.api:
@@ -383,8 +583,20 @@ if args.page_csv:
         encoding="utf-8-sig"
     )
 
-elif args.api:
+elif args.api or args.demo:
     # ورودی API
+    if args.demo:
+        page_current.to_csv(
+            out / "pages_current.csv",
+            index=False,
+            encoding="utf-8-sig"
+        )
+
+        page_previous.to_csv(
+            out / "pages_previous.csv",
+            index=False,
+            encoding="utf-8-sig"
+        )
     pages_cur_clean = clean(page_current, "page")
     pages_prev_clean = clean(page_previous, "page")
 
@@ -410,6 +622,32 @@ elif args.api:
         pages_prev_clean,
         by="page",
         **compare_settings
+    )
+
+    print("pages_summary exists:", (out / "pages_summary.csv").exists())
+    print("pages_comparison exists:", (out / "pages_comparison.csv").exists())
+
+    print("pages_summary rows:", len(pages_agg))
+    print("pages_comparison rows:", len(pages_comparison))
+
+    print(
+        "Current clicks:",
+        pages_cur_clean["clicks"].sum()
+    )
+
+    print(
+        "Summary clicks:",
+        pages_agg["clicks"].sum()
+    )
+
+    print(
+        "Comparison current clicks:",
+        pages_comparison["clicks_cur"].sum()
+    )
+
+    print(
+        "Comparison previous clicks:",
+        pages_comparison["clicks_prev"].sum()
     )
 
     pages_comparison.to_csv(
@@ -485,6 +723,10 @@ if args.ctr_method == "position":
     print(f"سنجیده‌شده با سقف ثابت (هم‌رتبه کافی نیست، کم‌اطمینان): {low_ctr_result.attrs.get('fallback', 0)}")
 print(f"عبارت‌ها: {len(q)} | کلیک: {int(q.clicks.sum())} | نمایش: {int(q.impressions.sum())}")
 print(f"خروجی در {out.resolve()} ذخیره شد.")
+
+
+print(json.dumps(report_metadata, ensure_ascii=False, indent=2))
+
 generate_html_report(
     out,
     blog_name="روند دیجیتال",
@@ -494,3 +736,17 @@ generate_html_report(
     multi_page_queries=multi_page_queries,
     multi_page_details=multi_page_details
 )
+
+excel_path = generate_excel_report(
+    output_dir=out,
+    metadata=report_metadata,
+    summary=q,
+    quality=pd.DataFrame(quality_rows),
+    results=results,
+    intent=intent_df,
+    query_page=query_page_df,
+    pages=pages_agg,
+    devices=devices_agg,
+)
+
+print(f"گزارش Excel: {excel_path}")

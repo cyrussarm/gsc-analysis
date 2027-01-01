@@ -6,3 +6,4 @@ google-auth-httplib2
 google-auth-oauthlib
 arabic-reshaper
 python-bidi
+openpyxl>=3.1.5
